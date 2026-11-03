@@ -35,3 +35,22 @@ def velocity2pressure(velocity, rho):
     """
     pressure = rho * velocity**2 * 1e-3
     return pressure
+
+
+def pressure2velocity(pressure, rho):
+    """compute velocity from impact pressure (inverse of velocity2pressure)
+
+    Parameters
+    --------------
+    pressure: numpy float or array
+        pressure values [kPa]
+    rho: float
+        density of snow
+
+    Returns
+    ----------------
+    velocity: numpy float or array
+        velocity corresponding to the given pressure
+    """
+    velocity = (pressure * 1e3 / rho) ** 0.5
+    return velocity
