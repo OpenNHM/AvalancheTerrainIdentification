@@ -392,7 +392,7 @@ def plotAlphaUmaxVsVRel(
         ax.set_xlim(VRel.min(), VRel.max())
         ax.set_xlabel("release Volume (m³)")
         ax.set_ylabel(ylabel)
-        ax.grid(True, which="both", alpha=0.3)
+        ax.grid(True, which="major", alpha=0.3)
 
     if cfgSize.getboolean("constantPraThickness"):
         labelD = f"PRA thickness: constant ({cfgSize['praThickness']} m)"
@@ -466,7 +466,8 @@ def plotAlphaUmaxVsARel(
         ax.set_xlim(ARel.min(), ARel.max())
         ax.set_xlabel("release Area (m²)")
         ax.set_ylabel(ylabel)
-        ax.grid(True, which="both", alpha=0.3)
+        # grid only at the major ticks (the ones with a tick label)
+        ax.grid(True, which="major", alpha=0.3)
     ax1.legend(title="release thickness")
 
     if cfgSize.getboolean("constantTemperature"):
