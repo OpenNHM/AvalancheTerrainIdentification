@@ -80,12 +80,13 @@ The tools produce three kinds of output:
 - **map of thalwegs** of all thalwegs, overlaid on the DEM and a chosen simulation-result raster.
 - [**AIMEC-style altitude/velocity
   plots**](https://docs.avaframe.org/en/latest/moduleAna3AIMEC.html#analysis-on-simulation-level-plots) along a thalweg.
-- **Regional statistics** (boxplots and scatter plots) summarizing a chosen variable (e.g. velocity, impact pressure,
+- **Regional statistics** (boxplots and input vs. effective regression plots) summarizing a chosen variable (e.g.
+  velocity, impact pressure,
   travel length, release area) across *all* simulated thalwegs, optionally classified by avalanche size class.
 
 ### Steps
 
-For a given avalanche directory and simulation (`simhash`), `regionalThalweg2DPlotMain` performs the following steps:
+For a given avalanche directory and simulation (`simhash`), `regionalThalwegAnalysisMain` performs the following steps:
 
 1. Determines which thalweg (s) to plot:
 
@@ -97,22 +98,24 @@ For a given avalanche directory and simulation (`simhash`), `regionalThalweg2DPl
 2. Loads the corresponding pre-computed thalweg data (`.pickle` files, from `Outputs/<module>/peakFiles/
    res_<simhash>/thalwegData`), and derives an extended and resampled profile
    via AvaFrame's [preparePathGeneralMain](https://docs.avaframe.org/en/latest/moduleAna5Utils.html) and saves the
-   extended profile (prefixed `extended_`) alongside the original pickle file.
-3. Generates the plots enabled via the `[FLAGS]` configuration (see below).
+   extended profile (prefixed `extended_`) alongside the original pickle file. The simulated zDelta is added to the
+   extended profile according to `zDeltaThalweg` (see below).
+3. Generates the plots enabled via the `[FLAGS]` configuration (see below). The plots of all thalwegs (thalweg locations
+   and statistic plots) are made separately for every center of variable.
 
  
 ---
 
 ## Plot Types
 
-| Flag                       | Function                             | Description                                                                                                                                                                                                                                                                |
-|----------------------------|--------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `plotThalweg2D`            | `plotThalweg2D`                      | Two-panel figure: a map of the DEM/hillshade with a chosen result raster (`plotVariable`) and the thalweg(s) drawn on top; below it, a longitudinal elevation profile annotated with the input `alpha` angle, the effective runout angle, and the velocity along the path. |
-| `plotThalwegAltitude`      | `plotDFAThalwegAltitude`             | AIMEC-style velocity/thickness-along-thalweg plot, via AvaFrame's `outAIMEC.plotVelThAlongThalweg`.                                                                                                                                                                        |
-| `plotThalwegLocation`      | `plotDFAGenerationLocation`          | Plots the DFA path-generation raster (default `fpTravelAngleMax`) together with the DEM and the thalweg profile, to visualize where and why the thalweg was generated.                                                                                                     |
-| `plotAllThalwegLocations`  | `plotThalweg2D(..., onlyField=True)` | Same as `plotThalweg2D`, but only the map panel (all thalweg locations), without a profile plot.                                                                                                                                                                           |
-| `plotStatisticBoxplot`     | `plotBoxplot`                        | Boxplot/violin plot of a chosen statistic (`statisticVariable`) across all thalwegs, with avalanche-size-class background shading.                                                                                                                                         |
-| `plotStatisticScatterPlot` | `plotScatterInputEffective`          | Scatter plot comparing the input (model parameter) vs. effective (simulated) maximum velocity across all thalwegs.                                                                                                                                                         |
+| Flag                      | Function                             | Description                                                                                                                                                                                                                                                                |
+|---------------------------|--------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `plotThalweg2D`           | `plotThalweg2D`                      | Two-panel figure: a map of the DEM/hillshade with a chosen result raster (`plotVariable`) and the thalweg(s) drawn on top; below it, a longitudinal elevation profile annotated with the input `alpha` angle, the effective runout angle, and the velocity along the path. |
+| `plotThalwegAltitude`     | `plotDFAThalwegAltitude`             | AIMEC-style velocity/thickness-along-thalweg plot, via AvaFrame's `outAIMEC.plotVelThAlongThalweg`.                                                                                                                                                                        |
+| `plotThalwegLocation`     | `plotDFAGenerationLocation`          | Plots the DFA path-generation raster (default `fpTravelAngleMax`) together with the DEM and the thalweg profile, to visualize where and why the thalweg was generated.                                                                                                     |
+| `plotAllThalwegLocations` | `plotThalweg2D(..., onlyField=True)` | Same as `plotThalweg2D`, but only the map panel (all thalweg locations), without a profile plot.                                                                                                                                                                           |
+| `plotStatisticBoxplot`    | `plotBoxplot`                        | Boxplot/violin plot of a chosen statistic (`statisticVariable`, several variables separated by `\|` give one plot each, e.g. `travelLengthMax\|uMaxEffRatio`) across all thalwegs, with avalanche-size-class background shading.                                           |
+| `plotStatisticRegression` | `plotEffectiveVsInputScatter`        | Scatter and regression plots of input vs. effective values (runout angle, travel angle, velocity) per study area and combined, the velocity plot with size class shading.                                                                                                  |
 
 These are example plots:
 ![ThalwegLocation.png](../data/mod01Plots/ThalwegLocation.png)
@@ -143,6 +146,8 @@ distribution to be related directly to avalanche size.
 <avaDir>/
 ├── Inputs/
 │   ├── DEM.tif or DEM.asc
+│   ├── RELID/
+│   │   └── release area id raster (optional, for alphaEffRelTop)
 │   └── RELJSON/
 │       └── release-area polygon (*.shp or *.geojson; optional, for overlay)
 └── Outputs/
@@ -150,6 +155,7 @@ distribution to be related directly to avalanche size.
         └── peakFiles/
             └── res_<simhash>/
                 ├── <result rasters> (e.g. zdelta, flux, fpTravelAngleMax, cellCounts)
+                ├── *_pathPolygons.geojson (process path of every release area; optional, otherwise flux raster)
                 └── thalwegData/
                     └── thalwegData_<centerOf>_<relId or startRow_startCol>.pickle
 ```
@@ -167,6 +173,89 @@ All plots are saved to `Outputs/regionalThalwegPlot`:
 
 The extended thalweg profiles (`extended_thalwegData_*.pickle`) are saved alongside the original pickle files in
 `thalwegData/`.
+
+## Effective alpha angle and max. velocity: computation options
+
+The effective values are computed once per thalweg (`getEffectiveValues` in `regionalThalwegTools.py`) and are identical
+in all plots. They are compared with the input values of the `com4FlowPy` simulation, which are saved in the thalweg
+pickle file:
+
+- input alpha angle (`alphaIn`): `alpha` of the thalweg file
+- input max. velocity (`velocityIn`): computed from the input max. zDelta (`zDeltaMaxInput`), $v = \sqrt{2 g z_\delta}$
+
+All parameters below are set in `workflows/runThalwegAnalysisCfg.ini` (or in your `local_runThalwegAnalysisCfg.ini`).
+Parameters of the thalweg analysis go in the section `[mod3Map_regionalThalwegAnalysis_override]` and parameters of the
+simulation go in `[com4FlowPy_com4FlowPy_override]`. If you change a `com4FlowPy` parameter, you need to rerun the
+simulation. A change in the thalweg analysis section only needs the thalweg analysis to be rerun, because the extended
+thalweg profiles are recomputed in every run.
+
+### General: thalweg and process path
+
+These settings affect **all** effective values:
+
+| Parameter            | Section          | Effect                                                                                                                                                               |
+|----------------------|------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `thalwegCenterOf`    | `com4FlowPy`     | Which averaged thalwegs are computed (`flux`, `energy`, `zdelta`); with `thalwegSaveRam = True` only `flux` is computed.                                             |
+| `centerOfVariable`   | thalweg analysis | Which averaged thalweg is analysed: `CoF` (center of flux), `CoE` (center of energy), `CoZd` (center of zdelta); empty: all available ones. Added to the file names. |
+| `thalwegReleaseArea` | `com4FlowPy`     | `True`: one thalweg per release area (process path = polygon of the release area); `False`: one thalweg per start cell (process path = all cells with flux > 0).     |
+
+### Effective max. velocity
+
+The effective max. velocity is computed from the maximum simulated zDelta along the averaged thalweg,
+$v_{eff} = \sqrt{2 g \max (z_\delta)}$. The impact pressure is computed from this velocity, using `rho`. Choose the
+simulated zDelta with **`zDeltaThalweg`** (thalweg analysis section):
+
+| `zDeltaThalweg`      | Simulated zDelta along the thalweg                                                                                                      | Requirement (`com4FlowPy` section)                               | File name suffix |
+|----------------------|-----------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------|------------------|
+| `averaged` (default) | flux weighted average zDelta of every generation (`zDelta` of the thalweg file)                                                         | `'zDelta'` in `thalwegVariables` (or `thalwegSaveRam = True`)    | `_zdAvgGen`      |
+| `maxGeneration`      | maximum zDelta of all cells of every generation (`zDeltaMax` of the thalweg file)                                                       | `'zDeltaMax'` in `thalwegVariables` (or `thalwegSaveRam = True`) | `_zdMaxGen`      |
+| `raster`             | values of the zdelta result raster along the thalweg (be aware: the maximum of **all** overlaid flow paths, not only this release area) | zdelta result raster (`outputFiles` contains `zDelta`)           | `_zdRaster`      |
+
+`averaged` gives the lowest values and `raster` the highest. With `maxGeneration` and `raster` the effective velocity
+can be higher than the velocity of the thalweg itself, because other flow paths in the same generation or other release
+areas (raster) are included.
+
+The plots that change with `zDeltaThalweg` have the file name suffix in the table above:
+
+| Plot (flag)                                                                                          | What changes                                                                                            |
+|------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------|
+| `plotThalweg2D`                                                                                      | red line $z^{vel}$ (velocity line height along the thalweg) and the $v_{max}$ label                     |
+| `plotStatisticBoxplot` with `statisticVariable = velocity`, `impressure`, `zdelta` or `uMaxEffRatio` | boxplot values (`ThalwegStatistic_*_<statisticVariable>_<centerOf>_<suffix>.png`)                       |
+| `plotStatisticRegression`                                                                            | velocity panel (`ThalwegRegression_Velocity…` / `…TravelAngleVelocity…`, the comparison plots included) |
+
+The input max. velocity (`velocityMaxIn`), the runout length, the travel length and all alpha angles do not depend on
+`zDeltaThalweg`.
+
+### Effective alpha angle
+
+There are four definitions of the effective alpha angle. All of them are computed in every run, so there is no switch in
+the configuration. Choose between them by choosing the **plot**:
+
+| Key                | Definition                                                                                                                                                                                     | Requirement                                                                              |
+|--------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| `alphaEff`         | runout angle along the **extended** thalweg, from its first to its last point within the process path (same section as the runout length `travelLengthMax`)                                    | –                                                                                        |
+| `alphaEffRelTop`   | as `alphaEff`, but starting at the **highest cell of the release area** (its `s` is taken from the nearest point of the extended thalweg)                                                      | release area id raster in `Inputs/RELID` and `thalwegReleaseArea = True`                 |
+| `alphaEffAveraged` | runout angle of the **averaged** (not extended) thalweg, from its first to its last point (z from the DEM at the averaged x, y)                                                                | –                                                                                        |
+| `gammaEnd`         | averaged **travel angle of the last generation** of the thalweg (`gamma` of the thalweg file, i.e. the `com4FlowPy` travel angle at the runout end); nan for thalwegs with only one generation | `'gamma'` in `thalwegVariables` (or `thalwegSaveRam = True`) in the `com4FlowPy` section |
+
+Where the alpha angles are used:
+
+| Plot (flag)                                                 | Effective alpha angle                                                                                                                                                                                                                                                                                                                                                                       |
+|-------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `plotThalweg2D`                                             | `alphaEff` ($\alpha_{eff}$, black dashed line in the profile); the input alpha angle is shown as a dotted line at the runout end                                                                                                                                                                                                                                                            |
+| `plotStatisticRegression`                                   | one plot per definition against `alphaIn`: `ThalwegRegression_RunoutAngle_*` (`alphaEff`), `…_RunoutAngleReleaseTop_*` (`alphaEffRelTop`), `…_RunoutAngleAveraged_*` (`alphaEffAveraged`), `…_TravelAngleVelocity_*` left panel (`gammaEnd`); plus `…_RunoutAngleAveragedVsTravelAngle_*` (`alphaEffAveraged` vs. `gammaEnd`). If `gamma` is not saved, the travel angle plots are skipped. |
+| `plotStatisticBoxplot`, `statisticVariable = alphaEffRatio` | `alphaIn` / `gammaEnd`                                                                                                                                                                                                                                                                                                                                                                      |
+| `plotStatisticBoxplot`, `statisticVariable = alphaIn`       | input alpha angle only                                                                                                                                                                                                                                                                                                                                                                      |
+
+### Summary: settings for the ratio effective / input
+
+| Wanted value                                                             | Settings                                                                                                                                               |
+|--------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| boxplot of runout length and effective / input max. velocity (two plots) | `plotStatisticBoxplot = True`, `statisticVariable = travelLengthMax\|uMaxEffRatio`                                                                     |
+| boxplot of effective / input max. velocity                               | `plotStatisticBoxplot = True`, `statisticVariable = uMaxEffRatio`, `zDeltaThalweg = averaged \| maxGeneration \| raster`                               |
+| boxplot of input / effective alpha angle                                 | `plotStatisticBoxplot = True`, `statisticVariable = alphaEffRatio`; `gamma` must be saved (`thalwegSaveRam = True` or `'gamma'` in `thalwegVariables`) |
+| scatter + regression of all alpha definitions and the velocity           | `plotStatisticRegression = True` (velocity panel depends on `zDeltaThalweg`)                                                                           |
+| profile of a single thalweg with $\alpha_{eff}$ and $v_{max}$            | `plotThalweg2D = True` (optionally `relId` to choose the release area)                                                                                 |
 
 ---
 
