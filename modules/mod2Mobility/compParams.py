@@ -69,7 +69,7 @@ def computeAndSaveParameters(
     pra, praPath = dataUtils.readRaster(pra_path)
 
     # --- continuous size from PRA ---
-    sizePRA = sP.praToVRelSize(pra, dem, cfgAvaSize)
+    sizePRA = sP.praToDimSize(pra, dem, cfgAvaSize)
     sizePRA = np.asarray(sizePRA, dtype=np.float32)
 
     # --- clamp by folder's SizeN: sizeClamped = min(sizePRA, N + 0.99) ---

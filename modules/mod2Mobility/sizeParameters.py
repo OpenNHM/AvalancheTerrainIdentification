@@ -59,16 +59,34 @@ def snowclimateToThickness(dem, cfgSize):
     return d
 
 
-def praToVRelSize(ARel, dem, cfgSize):
+def vRelToSize(VRel):
+    """
+    calculate avalanche size from the release volume
+    (inverse: VRel = 20 * 5^size)
+
+    Parameters:
+    -----------
+    VRel: float
+        release volume (m³)
+
+    Returns:
+    -----------
+    size: float
+        avalanche size (raises ValueError for VRel <= 0)
+    """
+    return math.log(VRel / 20, 5)
+
+
+def praToDimSize(ARel, dem, cfgSize):
     """
     calculate avalanche size dependend on release area and dem
 
     Parameters:
     -----------
-    ARel: 2-dim numpy array or float
+    ARel: numpy array (1 or 2-dim) or float
         area of PRA
-    dem: 2-dim numpy array
-        elevation values of PRAs
+    dem: numpy array (1 or 2-dim) or float
+        elevation values of PRAs (if both are arrays, same shape as ARel)
     cfgSize: congig Parser
         contains parameters for size parameterisation
 
@@ -82,7 +100,7 @@ def praToVRelSize(ARel, dem, cfgSize):
 
     if cfgSize.getboolean("constantPraThickness") == False:
         dem = np.array(dem)
-        size = np.zeros(dem.shape)
+        size = np.zeros(np.broadcast(dem, ARel).shape)
 
         if len(dem.shape) > 1 and len(ARel.shape) > 1:
             # dem and pra are 2 dim
@@ -90,7 +108,7 @@ def praToVRelSize(ARel, dem, cfgSize):
                 for j, (z2, pra2) in enumerate(zip(z, pra)):
                     try:
                         d = snowclimateToThickness(z2, cfgSize)
-                        size[i, j] = 2 + math.log(d * pra2 * 1e-3, 5)
+                        size[i, j] = vRelToSize(d * pra2)
                     except:
                         size[i, j] = 0
 
@@ -100,7 +118,7 @@ def praToVRelSize(ARel, dem, cfgSize):
                 for j, z2 in enumerate(z):
                     try:
                         d = snowclimateToThickness(z2, cfgSize)
-                        size[i, j] = 2 + math.log(d * ARel * 1e-3, 5)
+                        size[i, j] = vRelToSize(d * ARel)
                     except:
                         size[i, j] = 0
 
@@ -109,7 +127,25 @@ def praToVRelSize(ARel, dem, cfgSize):
             for i, z2 in enumerate(dem):
                 try:
                     d = snowclimateToThickness(z2, cfgSize)
-                    size[i] = 2 + math.log(d * ARel * 1e-3, 5)
+                    size[i] = vRelToSize(d * ARel)
+                except:
+                    size[i] = 0
+
+        elif len(dem.shape) == 1 and len(ARel.shape) == 1:
+            # dem and ARel are 1 dimensional
+            for i, (z2, pra2) in enumerate(zip(dem, ARel)):
+                try:
+                    d = snowclimateToThickness(z2, cfgSize)
+                    size[i] = vRelToSize(d * pra2)
+                except:
+                    size[i] = 0
+
+        elif len(dem.shape) == 0 and len(ARel.shape) == 1:
+            # dem is float, ARel is 1 dimensional
+            d = snowclimateToThickness(dem, cfgSize)
+            for i, pra2 in enumerate(ARel):
+                try:
+                    size[i] = vRelToSize(d * pra2)
                 except:
                     size[i] = 0
 
@@ -121,7 +157,7 @@ def praToVRelSize(ARel, dem, cfgSize):
         if len(ARel.shape) == 1:
             for i, v in enumerate(vRel):
                 try:
-                    size[i] = 2 + math.log(v * 1e-3, 5)
+                    size[i] = vRelToSize(v)
                 except:
                     size[i] = 0
 
@@ -129,12 +165,12 @@ def praToVRelSize(ARel, dem, cfgSize):
             for i, v in enumerate(vRel):
                 for j, v2 in enumerate(v):
                     try:
-                        size[i, j] = 2 + math.log(v2 * 1e-3, 5)
+                        size[i, j] = vRelToSize(v2)
                     except:
                         size[i, j] = 0
 
         elif len(ARel.shape) == 0:
-            size = 2 + math.log(vRel * 1e-3, 5)
+            size = vRelToSize(vRel)
 
     size = np.array(size)
 
