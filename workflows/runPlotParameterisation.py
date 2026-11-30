@@ -84,6 +84,32 @@ def runAndSavePlots(savePlotPath=""):
                 f"{plotPath}/parameters_{xVariable}.png", bbox_inches="tight"
             )
 
+    ARelMin = cfgPlot.getfloat("ARelMin")
+    ARelMax = cfgPlot.getfloat("ARelMax")
+    if ARelMin >= ARelMax:
+        ARelMin, ARelMax = 100, 500000
+    # log x axis: logarithmically spaced areas, so that small areas are resolved as well
+    logX = cfgPlot.getboolean("logXAxis", fallback=False)
+    if logX:
+        ARelRange = np.logspace(np.log10(ARelMin), np.log10(ARelMax), 200)
+    else:
+        ARelRange = np.linspace(ARelMin, ARelMax, 200)
+    alphaUmaxPlot = sizePlots.plotAlphaUmaxVsVRel(
+        cfgSize, ARel=ARelRange, elevation=cfgPlot.getfloat("elevationMin"), logX=logX
+    )
+    alphaUmaxPlot.savefig(f"{plotPath}/alphaUmaxVsVRel.png", bbox_inches="tight")
+    log.info(f"Saved plot: {plotPath}/alphaUmaxVsVRel.png")
+
+    alphaUmaxARelPlot = sizePlots.plotAlphaUmaxVsARel(
+        cfgSize,
+        ARel=ARelRange,
+        elevation=cfgPlot.getfloat("elevationMin"),
+        thicknesses=[0.5, 1.0, 1.5, 2.0],
+        logX=logX,
+    )
+    alphaUmaxARelPlot.savefig(f"{plotPath}/alphaUmaxVsARel.png", bbox_inches="tight")
+    log.info(f"Saved plot: {plotPath}/alphaUmaxVsARel.png")
+
     muxi = sizePlots.plotMuXi(cfgSize, cfgPlot)
     muxi.savefig(f"{plotPath}/muxi.png")
     crossplot.savefig(f"{plotPath}/sizeCrossCheck.png")

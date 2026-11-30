@@ -1,6 +1,7 @@
 # AvaScenarioModelChain/mod01Plots/out1SizeParameter.py
 # Author: Paula Spannring (BFW)
 
+import configparser
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -10,12 +11,11 @@ import modules.mod01Plots.plotFunctions as pF
 from modules.mod0Helper import dataUtils
 
 def plotRasterResult(path, axs, axs_idx, param, flowPyUid=''):
-    '''
-    
-    
+    """
+
     Parameters:
     -----------
-    path: str 
+    path: str
         Path to the data (avaframe structure)
     resultName: str
         Name of Result folder
@@ -29,19 +29,19 @@ def plotRasterResult(path, axs, axs_idx, param, flowPyUid=''):
         information about the parameter that is respresented (containing the y-axis label, represented maximal value
     flowPyUid: str
         result uid, in which folder is search, if '' (default) all folders are searched
-        
+
     Returns:
     -----------
     axs: plt.axis
         axis for one figure subplot
-    '''
-    
+    """
+
     # get data (input and output data)
     alpha = pF.getInputParameters(path, 'alpha')
     uMax = pF.getInputParameters(path, 'umax')
     exp = pF.getInputParameters(path, 'exp')
     ARel = pF.getInputParameters(path, 'rel')
-    #size = size_params['size']
+    # size = size_params['size']
     variable = param['name']
     inputsPath = dataUtils.getInputPath(path)
     dem = dataUtils.readRaster(inputsPath)
@@ -54,15 +54,15 @@ def plotRasterResult(path, axs, axs_idx, param, flowPyUid=''):
         v = (data * 2 * 9.81)**0.5 # convert zDelta to velocity
     else:
         v = data
-    
+
     # plot background-DEM, parameter
     axs[axs_idx].imshow(dem, alpha = 0.5, cmap = 'Greys')
     CS = axs[axs_idx].contour(dem, levels = np.arange(0,1200,100), colors ='k',linewidths=0.5)
     axs[axs_idx].clabel(CS, CS.levels[::2], inline=True,  fontsize=10) 
     cmap = axs[axs_idx].imshow(v)#, vmax = param['vmax'])
-    
+
     axs[axs_idx].set_title(f'ARel = {ARel} m², (alpha = {alpha:.0f}°, uMax = {uMax:.0f} m/s, exp = {exp:.0f})')
-    
+
     # tick labels in m (be aware! cellsize is hardcoded!)
     cellsize = 10
     axs[axs_idx].set_xticks([])
@@ -76,16 +76,16 @@ def plotRasterResult(path, axs, axs_idx, param, flowPyUid=''):
     y_tick_labels = [str(label * cellsize) for label in y_ticks] 
     axs[axs_idx].set_yticks(y_ticks)
     axs[axs_idx].set_yticklabels(y_tick_labels) 
-    
+
     axs[axs_idx].set_ylabel('y in (m)', fontsize = 13)
     if axs_idx == 3:
         axs[axs_idx].set_xlabel('x in (m)', fontsize = 13)
-    
+
     # colorbar
     if axs_idx == 0:
         cax = axs[axs_idx].inset_axes([400, 20, 15, 100], transform=axs[axs_idx].transData)
         plt.colorbar(cmap, cax=cax, label = param['label'])
-    
+
     return axs[axs_idx]
 
 
@@ -128,9 +128,9 @@ def plotDataExample():
 
 
 def plotCrossCheck(cfgSize, ARel=5000, elevation=np.arange(100,3500,100)):
-    '''
+    """
     plot various parameters dependent on the avalanche size and elevation
-    
+
     Parameters:
     -----------
     cfgSize: config Parser
@@ -144,13 +144,13 @@ def plotCrossCheck(cfgSize, ARel=5000, elevation=np.arange(100,3500,100)):
     -----------
     fig: matplotlib figure
         contains the different parameters for teh size parameterisation
-    '''
+    """
     D0 = cfgSize.getfloat('D0')
     deltaD = cfgSize.getfloat('deltaD')
 
     VRel = sizePar.praToVrel(ARel, elevation, cfgSize)[0]
     dRelease = sizePar.snowclimateToThickness(elevation, cfgSize)
-    size = sizePar.praToVRelSize(ARel, elevation, cfgSize)
+    size = sizePar.praToDimSize(ARel, elevation, cfgSize)
 
     if len(np.array(VRel).shape) == 0:
         VRel = np.ones_like(elevation) * VRel
@@ -233,9 +233,9 @@ def plotCrossCheck(cfgSize, ARel=5000, elevation=np.arange(100,3500,100)):
 
 
 def plotSizeToPArameters(cfgSize, ARel=5000, elevation = np.arange(100,3500,100), expBool = False, xAxis='size'):
-    '''
+    """
     plot FlowPy input parameters alpha angle, uMaxLim and exponent dependent on the elevation
-    
+
     Parameters:
     -----------
     cfgSize: config Parser
@@ -248,10 +248,10 @@ def plotSizeToPArameters(cfgSize, ARel=5000, elevation = np.arange(100,3500,100)
         if True, the exponent is plotted
     xAxis: str
         choose variable on x axis (size, elevation or VRel)
-    '''
-    
+    """
+
     VRel = sizePar.praToVrel(ARel, elevation, cfgSize)[0]
-    size = sizePar.praToVRelSize(ARel, elevation, cfgSize)
+    size = sizePar.praToDimSize(ARel, elevation, cfgSize)
     if len(np.array(VRel).shape) == 0:
         VRel = np.ones_like(elevation) * VRel
     if len(np.array(size).shape) == 0:
@@ -274,12 +274,11 @@ def plotSizeToPArameters(cfgSize, ARel=5000, elevation = np.arange(100,3500,100)
         variable = size
         label = 'avalanche size'
 
-
     fig, ax1 = plt.subplots(figsize=(8, 8))
     ax2 = ax1.twinx()
     ax3 = ax1.twinx()
     ax3.spines["right"].set_position(("axes", 1.13))
-    
+
     if expBool:
         ax4 = ax1.twinx()
         ax4.spines["right"].set_position(("axes", 1.3))
@@ -299,16 +298,14 @@ def plotSizeToPArameters(cfgSize, ARel=5000, elevation = np.arange(100,3500,100)
     ax3.spines['bottom'].set_edgecolor('k')
     ax3.spines['top'].set_edgecolor('k')
 
-
     ax2.yaxis.label.set_color('b')
     ax1.yaxis.label.set_color('red')
     ax3.yaxis.label.set_color('g')
 
-
     ax2.tick_params(axis='y', colors='b')
     ax3.tick_params(axis='y', colors='g')
     ax1.tick_params(axis='y', colors='red')
-    
+
     if expBool:
         ax4.plot(variable, exp, marker = '', color = 'm')
         ax4.set_ylabel('exponent')
@@ -317,7 +314,6 @@ def plotSizeToPArameters(cfgSize, ARel=5000, elevation = np.arange(100,3500,100)
         ax4.spines['top'].set_edgecolor('k')
         ax4.yaxis.label.set_color('m')
         ax4.tick_params(axis='y', colors='m')
-
 
     if cfgSize.getboolean('constantPraThickness'):
         labelD = 'PRA thickness: constant'
@@ -329,6 +325,155 @@ def plotSizeToPArameters(cfgSize, ARel=5000, elevation = np.arange(100,3500,100)
         labelT = 'temperature: linear with elevation'
     if xAxis.lower() == 'elevation':
         plt.title(f'Release area: {ARel} $m^2$, snowclimate: {labelD}, {labelT}');
+
+    return fig
+
+
+def plotAlphaUmaxVsVRel(
+    cfgSize,
+    ARel=np.linspace(200, 500000, 200),
+    elevation=1000.0,
+    logX=False,
+):
+    """
+    plot the size dependent parameterisation of the FlowPy input parameters alpha angle and uMax
+    vs. the release volume; the clamping of the size by the SizeN folder name is not applied.
+    The release volumes of avalanche size 2, 3, 4, 5 are marked by vertical lines.
+
+    Parameters:
+    -----------
+    cfgSize: config Parser
+        contains parameters for size parameterisation
+    ARel: numpy array
+        areas of PRA in m² (default: 200 - 500000 m², logarithmically spaced)
+    elevation: float
+        elevation of PRAs in m (used for an elevation dependent release thickness / temperature, default: 1000 m)
+    logX: bool
+        if True, the x axis (release volume) is logarithmic (default: False)
+
+    Returns:
+    -----------
+    fig: matplotlib figure
+        alpha angle (left) and uMax (right) vs. release volume
+    """
+    ARel = np.atleast_1d(np.asarray(ARel, dtype=float))
+    # elevation of each PRA as array (the temperature dependent size shift needs an array)
+    dem = np.full_like(ARel, elevation)
+
+    VRel = sizePar.praToVrel(ARel, dem, cfgSize)[0]
+    size = sizePar.praToDimSize(ARel, dem, cfgSize)
+    alpha = sizePar.sizeToAlpha(size, dem, cfgSize)
+    umax = sizePar.sizeToUmax(size, dem, cfgSize)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5), tight_layout=True)
+    panels = [
+        (ax1, alpha, "r", "alpha (°)"),
+        (ax2, umax, "b", "u_max (m/s)"),
+    ]
+    for ax, values, color, ylabel in panels:
+        ax.plot(VRel, values, color=color)
+        # release volume of avalanche size 2, 3, 4, 5 (size = log5(VRel / 20 m³), VRel = 20 m³ * 5^size)
+        for sizeLine in range(2, 6):
+            vSize = 20.0 * 5.0**sizeLine
+            if VRel.min() < vSize < VRel.max():
+                ax.axvline(vSize, color="grey", linestyle=":", linewidth=1)
+                ax.text(
+                    vSize,
+                    0.99,
+                    f" size {sizeLine}",
+                    transform=ax.get_xaxis_transform(),
+                    ha="left",
+                    va="top",
+                    color="grey",
+                    fontsize=9,
+                )
+        if logX:
+            ax.set_xscale("log")
+        ax.set_xlim(VRel.min(), VRel.max())
+        ax.set_xlabel("release Volume (m³)")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, which="both", alpha=0.3)
+
+    if cfgSize.getboolean("constantPraThickness"):
+        labelD = f"PRA thickness: constant ({cfgSize['praThickness']} m)"
+    else:
+        labelD = f"PRA thickness: linear with elevation ({elevation:.0f} m)"
+    if cfgSize.getboolean("constantTemperature"):
+        labelT = f"temperature: constant ({cfgSize['Tcons']} °C)"
+    else:
+        labelT = f"temperature: linear with elevation ({elevation:.0f} m)"
+    fig.suptitle(f"Size parameterisation, sizeMax = {cfgSize['sizeMax']}, {labelD}, {labelT}")
+
+    return fig
+
+
+def plotAlphaUmaxVsARel(
+    cfgSize,
+    ARel=np.linspace(200, 500000, 200),
+    elevation=1000.0,
+    thicknesses=(0.5, 1.0, 1.5, 2.0),
+    logX=False,
+):
+    """
+    plot the size dependent parameterisation of the FlowPy input parameters alpha angle and uMax
+    vs. the release area, one line per (constant) release thickness d (VRel = ARel * d);
+    the clamping of the size by the SizeN folder name is not applied.
+
+    Parameters:
+    -----------
+    cfgSize: config Parser
+        contains parameters for size parameterisation (praThickness / constantPraThickness are
+        replaced by the values in thicknesses)
+    ARel: numpy array
+        areas of PRA in m² (default: 200 - 500000 m²)
+    elevation: float
+        elevation of PRAs in m (used for an elevation dependent temperature, default: 1000 m)
+    thicknesses: list of float
+        release thicknesses d in m, one line each (default: 0.5, 1, 1.5, 2 m)
+    logX: bool
+        if True, the x axis (release area) is logarithmic (default: False)
+
+    Returns:
+    -----------
+    fig: matplotlib figure
+        alpha angle (left) and uMax (right) vs. release area
+    """
+    ARel = np.atleast_1d(np.asarray(ARel, dtype=float))
+    # elevation of each PRA as array (the temperature dependent size shift needs an array)
+    dem = np.full_like(ARel, elevation)
+    # one shade of blue per thickness, light (thin) to dark (thick)
+    colors = plt.cm.Blues(np.linspace(0.45, 1.0, len(thicknesses)))
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5), tight_layout=True)
+    for d, color in zip(thicknesses, colors):
+        # copy of the size config with a constant release thickness d
+        cfgD = configparser.ConfigParser()
+        cfgD.read_dict({"avaSIZE": dict(cfgSize)})
+        cfgD = cfgD["avaSIZE"]
+        cfgD["constantPraThickness"] = "True"
+        cfgD["praThickness"] = str(d)
+
+        size = sizePar.praToDimSize(ARel, dem, cfgD)
+        alpha = sizePar.sizeToAlpha(size, dem, cfgD)
+        umax = sizePar.sizeToUmax(size, dem, cfgD)
+
+        ax1.plot(ARel, alpha, color=color, label=f"d = {d:g} m")
+        ax2.plot(ARel, umax, color=color, label=f"d = {d:g} m")
+
+    for ax, ylabel in [(ax1, "alpha (°)"), (ax2, "u_max (m/s)")]:
+        if logX:
+            ax.set_xscale("log")
+        ax.set_xlim(ARel.min(), ARel.max())
+        ax.set_xlabel("release Area (m²)")
+        ax.set_ylabel(ylabel)
+        ax.grid(True, which="both", alpha=0.3)
+    ax1.legend(title="release thickness")
+
+    if cfgSize.getboolean("constantTemperature"):
+        labelT = f"temperature: constant ({cfgSize['Tcons']} °C)"
+    else:
+        labelT = f"temperature: linear with elevation ({elevation:.0f} m)"
+    fig.suptitle(f"Size parameterisation, sizeMax = {cfgSize['sizeMax']}, {labelT}")
 
     return fig
 

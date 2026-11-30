@@ -94,8 +94,8 @@ The avalanche size is the continuous quantity on the same scale as the EAWS/CAA/
 `5`). It is linked to this volume through the same empirical relationship as before:
 
 ```
-Vrel = 5^(size - 2) · 1000
-size = 2 + log5( Arel · thickness · 10⁻³ )
+Vrel = 20 · 5^size
+size = log5( Arel · thickness / 20 )
 ```
 
 ### 3. Mobility Parameters: `alpha`, `umax`, `exp`
