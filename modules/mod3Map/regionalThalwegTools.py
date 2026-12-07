@@ -3,14 +3,17 @@ Tools/ help functions for regional thalweg plots
 """
 
 import numpy as np
+import pandas as pd
+import geopandas as gpd
 import pathlib
 import rasterio
 import logging
 import os
 import pickle
-import copy
+from shapely.geometry import LineString
 
 import modules.mod0Helper.helpFunctions as helper
+import modules.mod0Helper.dataUtils as dataUtils
 
 import avaframe.in2Trans.rasterUtils as rasterUtils
 import avaframe.in3Utils.geoTrans as gT
@@ -226,7 +229,7 @@ def interpolateValueFromAveragedToExtended(averagedProfile, extendedProfile, var
     return extendedProfile
 
 
-def getThalwegValuesFromRaster(rasterFile, x, y):
+def getThalwegValuesFromRaster(rasterFile, x, y, interp="bilinear"):
     """
     project thalweg coordinates to raster and extract values
 
@@ -238,6 +241,8 @@ def getThalwegValuesFromRaster(rasterFile, x, y):
         x coordinates of thalweg
     y: np array
         y coordinates of thalweg
+    interp: str
+        interpolation method: "bilinear" or "nearest" (e.g. for raster containing ids)
 
     Returns
     ------------
@@ -256,60 +261,138 @@ def getThalwegValuesFromRaster(rasterFile, x, y):
         csz=header["cellsize"],
         xllc=header["xllcenter"],
         yllc=header["yllcenter"],
+        interp=interp,
     )
     return thalwegValues
 
 
-def getProfileInPath(pathOutput, profile):
+def getPathPolygons(pathToOutput):
+    """read the process path polygons (one per release area, column PRA_id)
+
+    Parameters
+    --------------
+    pathToOutput: pathlib Path
+        path to the simulation results
+
+    Returns
+    --------------
+    pathPolygons: geopandas GeoDataFrame or None
+        process path polygons, None if no *_pathPolygons.geojson exists
     """
-    get location and profile within the flow path
+    pathPolygonFiles = sorted(pathlib.Path(pathToOutput).glob("*_pathPolygons.geojson"))
+    if len(pathPolygonFiles) == 0:
+        log.warning(f"No *_pathPolygons.geojson found in {pathToOutput}.")
+        return None
+    polygons = gpd.read_file(pathPolygonFiles[0])
+    return polygons
+
+
+def getRelIdFromThalwegFile(fileName):
+    """get the release area id from a thalweg file name
+
+    thalwegData_<centerOf>_<relId>.pickle (or extended_thalwegData_...) contains the release area id,
+    thalwegData_<centerOf>_<startRow>_<startCol>.pickle does not
+
+    Returns
+    --------------
+    relId: int or None
+        release area id, None if the thalweg is defined by its start cell
+    """
+    stem = pathlib.Path(fileName).stem.removeprefix("extended_")
+    nameParts = stem.split("_")
+    if len(nameParts) == 3:
+        return int(nameParts[2])
+    return None
+
+
+def getProfileInPath(pathOutput, profile, relId=None, pathPolygons=None):
+    """
+    get location and profile within the process path
+
+    If the release area id (relId) and the process path polygons are available, the process path is the
+    polygon of this release area. Otherwise all cells with flux > 0 (of all release areas, if no flux raster
+    exists: cellCounts > 0) are used.
+    Starting from the mass averaged part of the profile (indStartMassAverage to indEndMassAverage, if not
+    given: the whole profile), the points are kept as long as they are within the process path (the profile
+    ends at the last point within the process path). The mass averaged part is not clipped, s is recomputed
+    (starting with 0) and the indices of the mass averaged part are updated.
 
     Parameters
     --------------
     pathOutput: pathlib Path
         path to Output folder
     profile: dict
-        contains profile parameters
+        contains profile parameters (at least x and y, values per point: z, s, zdelta, velocity)
+    relId: int or None
+        release area id of the thalweg
+    pathPolygons: geopandas GeoDataFrame or None
+        process path polygons (see getPathPolygons)
 
     Returns
     --------------
     profileInPath: dict
-        contains profile parameters within the flow path
-    indInpath: numpy array
-        indices of the original profile that are within the flow path
-
+        profile within the process path (the other values of profile are kept), "processPath" contains
+        what defines the process path ("pathPolygon" or the name of the raster)
+    indInPath: numpy array
+        indices of the original profile that are within the process path
     """
-    x = profile["x"]
-    y = profile["y"]
-    z = profile["z"]
-    try:
-        file = getRasterFile(pathOutput, variable="flux")
-    except:
-        file = getRasterFile(pathOutput, variable="cellCounts")
-    fluxAlongThalweg = getThalwegValuesFromRaster(file, x, y)
+    x = np.asarray(profile["x"], dtype=float)
+    y = np.asarray(profile["y"], dtype=float)
+    nPoints = x.size
+    if nPoints == 0:
+        return dict(profile), np.array([], dtype=int)
 
-    # only use these values that are within the avalanche path
-    # and add those values from the corner
-    indInPath = np.where(fluxAlongThalweg > 0)[0]
-    if indInPath.size > 0:
-        if indInPath[0] > 0:
-            indInPath = np.append(indInPath[0] - 1, indInPath)
-        if (indInPath[-1] + 1) < len(fluxAlongThalweg):
-            indInPath = np.append(indInPath, indInPath[-1] + 1)
+    processPath = None
+    if relId is not None and pathPolygons is not None:
+        processPath = pathPolygons.loc[pathPolygons["PRA_id"] == relId, "geometry"]
+        if len(processPath) != 1:
+            log.warning(
+                f"{len(processPath)} process paths with id {relId} found, the flux raster is used instead."
+            )
+            processPath = None
 
-        x = x[indInPath]
-        y = y[indInPath]
-        s = np.append([0], gT.computeLengthOfLine2D(x, y))
-        z = z[indInPath]
-
-        profileInPath = {"x": x, "y": y, "s": s, "z": z}
-
-        if "zdelta" in profile:
-            zdelta = profile["zdelta"][indInPath]
-            profileInPath["zdelta"] = zdelta
-
+    if processPath is not None:
+        pointsThalweg = gpd.GeoSeries(gpd.points_from_xy(x, y))
+        inPath = pointsThalweg.covered_by(processPath.iloc[0]).to_numpy()
+        source = "pathPolygon"
     else:
-        profileInPath = copy.deepcopy(profile)
+        try:
+            file = getRasterFile(pathOutput, variable="flux")
+            log.info(f"As process path, the flux raster is used: {file}.")
+
+        except FileNotFoundError:
+            file = getRasterFile(pathOutput, variable="cellCounts")
+            log.info(f"As process path, the cellCounts raster is used: {file}.")
+
+        # value of the nearest cell (nan outside the raster)
+        inPath = getThalwegValuesFromRaster(file, x, y, interp="nearest") > 0
+        source = file.stem
+
+    indEnd = min(int(profile.get("indEndMassAverage", nPoints - 1)), nPoints - 1)
+    indStart = min(max(int(profile.get("indStartMassAverage", 0)), 0), indEnd)
+
+    # continuous part of the profile within the process path, starting from the mass averaged part
+    iFirst = indStart
+    while iFirst > 0 and inPath[iFirst - 1]:
+        iFirst -= 1
+    iLast = indEnd
+    while iLast < nPoints - 1 and inPath[iLast + 1]:
+        iLast += 1
+
+    pointKeys = [
+        key
+        for key in ["x", "y", "z", "s", "zdelta", "velocity"]
+        if key in profile and np.size(profile[key]) == nPoints
+    ]
+    clipped = {key: np.asarray(profile[key], dtype=float)[iFirst : iLast + 1] for key in pointKeys}
+    clipped["s"] = np.append([0], gT.computeLengthOfLine2D(clipped["x"], clipped["y"]))
+
+    profileInPath = dict(profile)
+    profileInPath.update(clipped)
+    profileInPath["indStartMassAverage"] = indStart - iFirst
+    profileInPath["indEndMassAverage"] = indEnd - iFirst
+    profileInPath["processPath"] = source
+    indInPath = np.arange(iFirst, iLast + 1)
     return profileInPath, indInPath
 
 
@@ -330,6 +413,218 @@ def saveExtPickle(profileExtended, inFileName):
 
     with open(outFileName, "wb") as handle:
         pickle.dump(profileExtended, handle, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def splitThalwegData(thalwegData, vertexKeys=None):
+    """
+    split thalweg data into the values that exist once per thalweg and the values per thalweg vertex
+
+    Values that are neither a single value nor a 1D array with one value per vertex are not returned.
+
+    Parameters
+    -----------
+    thalwegData: dict
+        thalweg data of one thalweg, contains at least the coordinates "x" and "y"
+    vertexKeys: list or None
+        if given, only these keys (and "x", "y") are returned as values per vertex.
+
+    Returns
+    -----------
+    thalwegValues: dict
+        values that exist once per thalweg (e.g. alpha, exponent)
+    vertexValues: dict
+        1D numpy arrays with one value per thalweg vertex (including "x" and "y")
+    """
+    nVertices = np.asarray(thalwegData["x"]).size
+    if vertexKeys is not None:
+        vertexKeys = set(vertexKeys) | {"x", "y"}
+    thalwegValues = {}
+    vertexValues = {}
+    for key, value in thalwegData.items():
+        array = np.asarray(value)
+        if array.ndim == 0:
+            thalwegValues[key] = array.item()
+        elif array.ndim == 1 and array.size == nVertices and (vertexKeys is None or key in vertexKeys):
+            vertexValues[key] = array
+        else:
+            log.debug(f"Thalweg value {key} with shape {array.shape} is not exported")
+    return thalwegValues, vertexValues
+
+
+def addColumnsCaseInsensitive(columns, newColumns):
+    """
+    add columns to a column dictionary, skipping names that differ from an existing name only in upper/lower case
+    (column names in a GeoPackage are case-insensitive, e.g. zDelta and zdelta can not be written to one layer)
+
+    Parameters
+    -----------
+    columns: dict
+        existing columns (column name: values)
+    newColumns: dict
+        columns that are added (column name: values)
+
+    Returns
+    -----------
+    columns: dict
+        updated columns
+    """
+    existingNames = {name.lower(): name for name in columns}
+    for name, values in newColumns.items():
+        if name.lower() in existingNames:
+            log.debug(
+                f"Column {name} is not exported, because {existingNames[name.lower()]} already exists "
+                "(column names in a GeoPackage are case-insensitive)"
+            )
+            continue
+        columns[name] = values
+        existingNames[name.lower()] = name
+    return columns
+
+
+def getThalwegIdValues(titleVariables):
+    """
+    get the values that identify a thalweg (center of variable and release area ID or start cell)
+
+    Parameters
+    -----------
+    titleVariables: dict
+        contains "centerOf", "relId", "startRow" and "startCol" of the thalweg ("" if not used)
+
+    Returns
+    -----------
+    idValues: dict
+        the identifying values that are not empty, numbers are converted to int
+    """
+    idValues = {}
+    for key in ["centerOf", "relId", "startRow", "startCol"]:
+        value = str(titleVariables[key])
+        if value != "":
+            idValues[key] = int(value) if value.isdigit() else value
+    return idValues
+
+
+def thalwegToGeoDataFrames(thalwegData, idValues, crs, vertexKeys=None):
+    """
+    convert the data of one thalweg to one line and one point per vertex
+
+    Parameters
+    -----------
+    thalwegData: dict
+        thalweg data of one thalweg, contains at least the coordinates "x" and "y"
+    idValues: dict
+        values that identify the thalweg (e.g. centerOf, relId), added to the line and to every point
+    crs: rasterio.crs.CRS or None
+        coordinate reference system of the thalweg coordinates
+    vertexKeys: list or None
+        if given, only these keys (and "x", "y") are exported as values per vertex (see splitThalwegData)
+
+    Returns
+    -----------
+    lineFrame: geopandas.GeoDataFrame or None
+        one line with the values that exist once per thalweg, the number of vertices and the 2D length
+        (None if the thalweg has less than 2 vertices with valid coordinates)
+    pointFrame: geopandas.GeoDataFrame or None
+        one point per vertex with the values per vertex and the vertex index
+        (None if the thalweg has no vertex with valid coordinates)
+    """
+    thalwegValues, vertexValues = splitThalwegData(thalwegData, vertexKeys=vertexKeys)
+    valid = np.isfinite(vertexValues["x"]) & np.isfinite(vertexValues["y"])
+    nValid = int(valid.sum())
+    if nValid < valid.size:
+        log.warning(
+            f"Thalweg {idValues}: {valid.size - nValid} of {valid.size} vertices have no valid "
+            "coordinates and are not exported"
+        )
+    if nValid == 0:
+        return None, None
+
+    x = vertexValues["x"][valid]
+    y = vertexValues["y"][valid]
+    pointColumns = {key: np.full(nValid, value) for key, value in idValues.items()}
+    pointColumns["vertex"] = np.flatnonzero(valid)
+    pointColumns = addColumnsCaseInsensitive(
+        pointColumns, {key: values[valid] for key, values in vertexValues.items()}
+    )
+    pointFrame = gpd.GeoDataFrame(pointColumns, geometry=gpd.points_from_xy(x, y), crs=crs)
+
+    if nValid < 2:
+        log.warning(f"Thalweg {idValues}: less than 2 vertices with valid coordinates, no line is exported")
+        return None, pointFrame
+
+    line = LineString(np.column_stack([x, y]))
+    lineColumns = {key: [value] for key, value in idValues.items()}
+    lineColumns["nVertices"] = [nValid]
+    lineColumns["length2D"] = [line.length]
+    lineColumns = addColumnsCaseInsensitive(
+        lineColumns, {key: [value] for key, value in thalwegValues.items()}
+    )
+    lineFrame = gpd.GeoDataFrame(lineColumns, geometry=[line], crs=crs)
+    return lineFrame, pointFrame
+
+
+def exportThalwegsToGeopackage(fileDict, crs, outFile):
+    """
+    export the averaged and the extended thalwegs to one GeoPackage
+
+    Four layers are written:
+        - thalwegLines, thalwegPoints: the averaged thalwegs (as saved by com4FlowPy)
+        - extendedThalwegLines, extendedThalwegPoints: the extended and resampled thalwegs
+    The line layers contain one line per thalweg with the values that exist once per thalweg (e.g. alpha),
+    the point layers one point per thalweg vertex with the values per vertex (e.g. s, z, zdelta, velocity).
+
+    An existing GeoPackage is replaced.
+
+    Parameters
+    -----------
+    fileDict: dict
+        one entry per thalweg (as created in regionalThalwegAnalysis.regionalThalweg2DPlotMain) with
+        "pathDict" (containing "titleVariables"), "thalwegDataAveraged" (averaged thalweg data) and
+        "thalwegData" (extended thalweg data)
+    crs: rasterio.crs.CRS or None
+        coordinate reference system of the thalweg coordinates (e.g. of the DEM)
+    outFile: pathlib.Path
+        path to the GeoPackage
+
+    Returns
+    -----------
+    nFeatures: dict
+        number of features per written layer
+    """
+    outFile = pathlib.Path(outFile)
+    if crs is None:
+        log.warning(f"No coordinate reference system available, {outFile} is written without one")
+
+    # layer name: (key of the thalweg data in fileDict, keys exported per vertex (None: all))
+    layerData = {
+        "thalweg": ("thalwegDataAveraged", None),
+        "extendedThalweg": ("thalwegData", ["x", "y", "z", "s", "zdelta", "velocity"]),
+    }
+    frames = {f"{layer}{geomType}": [] for layer in layerData for geomType in ["Lines", "Points"]}
+    for thalwegDict in fileDict.values():
+        idValues = getThalwegIdValues(thalwegDict["pathDict"]["titleVariables"])
+        for layer, (dataKey, vertexKeys) in layerData.items():
+            lineFrame, pointFrame = thalwegToGeoDataFrames(
+                thalwegDict[dataKey], idValues, crs, vertexKeys=vertexKeys
+            )
+            if lineFrame is not None:
+                frames[f"{layer}Lines"].append(lineFrame)
+            if pointFrame is not None:
+                frames[f"{layer}Points"].append(pointFrame)
+
+    if outFile.exists():
+        log.info(f"Replace existing GeoPackage {outFile}")
+        outFile.unlink()
+
+    nFeatures = {}
+    for layerName, frameList in frames.items():
+        if len(frameList) == 0:
+            log.warning(f"No features for layer {layerName}, the layer is not written")
+            continue
+        layerFrame = gpd.GeoDataFrame(pd.concat(frameList, ignore_index=True), crs=crs)
+        dataUtils.writeGeoData(layerFrame, outFile, driver="GPKG", layer=layerName)
+        nFeatures[layerName] = len(layerFrame)
+        log.info(f"Layer {layerName}: {len(layerFrame)} features written to {outFile}")
+    return nFeatures
 
 
 def getDataBoxplots(path, variable, centerOf, rho=200):
@@ -400,6 +695,7 @@ def maxParameterOfAllThalwegs(path, variableList, centerOf):
     if type(variableList) == str:
         variableList = [variableList]
     variableValues = {}
+    pathPolygons = getPathPolygons(path)
     for variable in variableList:
         variableValues[variable] = []
         variableValues["velocity"] = []
@@ -410,7 +706,8 @@ def maxParameterOfAllThalwegs(path, variableList, centerOf):
                 # Construct full file path
                 filePath = path / "thalwegData" / filename
                 data = np.load(filePath, allow_pickle="TRUE")
-                profileInPath, _ = getProfileInPath(path, data)
+                relId = getRelIdFromThalwegFile(filename)
+                profileInPath, _ = getProfileInPath(path, data, relId, pathPolygons)
                 x = profileInPath["x"]
                 y = profileInPath["y"]
 

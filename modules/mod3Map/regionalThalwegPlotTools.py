@@ -214,25 +214,27 @@ def makeThalwegPlot(ax, dataThalweg, pathDict, colorPra=""):
     ax: matplotlib axis
         Axis containing the thalweg plot
     """
-    # demDict = gI.readDEM(pathDict["avalancheDir"])
-    # dem = demDict["rasterData"]
-    # header = demDict["header"]
-    # cellSize = header["cellsize"]
-
-    x = np.array(dataThalweg["x"])
-    y = np.array(dataThalweg["y"])
     z = np.array(dataThalweg["z"])
     s = np.array(dataThalweg["s"])
-    zdelta = dataThalweg["zdelta"]
+    zdelta = np.array(dataThalweg["zdelta"], dtype=float)
     sExtended = np.array(dataThalweg["s"])
     zExtended = np.array(dataThalweg["z"])
     indStart = dataThalweg["indStartMassAverage"]
     indEnd = dataThalweg["indEndMassAverage"]
 
-    # file = getRasterFile(pathDict["pathToOutput"], variable="zdelta")
-    # zdelta = getThalwegValuesFromRaster(file, x, y)
-
-    _, indInPath = tools.getProfileInPath(pathDict["pathToOutput"], dataThalweg)
+    # process path: polygon of the release area (if available), otherwise cells with flux > 0
+    titleRelId = pathDict["titleVariables"]["relId"]
+    relId = int(titleRelId) if str(titleRelId) != "" else None
+    pathPolygons = tools.getPathPolygons(pathDict["pathToOutput"]) if relId is not None else None
+    _, indInPath = tools.getProfileInPath(pathDict["pathToOutput"], dataThalweg, relId, pathPolygons)
+    if indInPath.size == 0:
+        log.warning(
+            "No point of the thalweg is within the process path, the thalweg profile is not plotted."
+        )
+        ax.text(
+            0.5, 0.5, "thalweg not within the process path", ha="center", va="center", transform=ax.transAxes
+        )
+        return ax
 
     maskNan = np.ones(zdelta.shape, dtype=bool)
     maskNan[indInPath] = False
