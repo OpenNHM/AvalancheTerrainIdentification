@@ -3,14 +3,18 @@ Tools/ help functions for regional thalweg plots
 """
 
 import numpy as np
+import pandas as pd
+import geopandas as gpd
 import pathlib
 import rasterio
 import logging
 import os
 import pickle
 import copy
+from shapely.geometry import LineString
 
 import modules.mod0Helper.helpFunctions as helper
+import modules.mod0Helper.dataUtils as dataUtils
 
 import avaframe.in2Trans.rasterUtils as rasterUtils
 import avaframe.in3Utils.geoTrans as gT
@@ -330,6 +334,221 @@ def saveExtPickle(profileExtended, inFileName):
 
     with open(outFileName, "wb") as handle:
         pickle.dump(profileExtended, handle, protocol=pickle.HIGHEST_PROTOCOL)
+
+
+def splitThalwegData(thalwegData, vertexKeys=None):
+    """
+    split thalweg data into the values that exist once per thalweg and the values per thalweg vertex
+
+    Values that are neither a single value nor a 1D array with one value per vertex are not returned.
+
+    Parameters
+    -----------
+    thalwegData: dict
+        thalweg data of one thalweg, contains at least the coordinates "x" and "y"
+    vertexKeys: list or None
+        if given, only these keys (and "x", "y") are returned as values per vertex. This is needed for the
+        extended thalweg: its data still contains the arrays of the averaged thalweg, which do not belong
+        to the extended vertices even if they have the same length.
+        If None, every 1D array with one value per vertex is returned.
+
+    Returns
+    -----------
+    thalwegValues: dict
+        values that exist once per thalweg (e.g. alpha, exponent)
+    vertexValues: dict
+        1D numpy arrays with one value per thalweg vertex (including "x" and "y")
+    """
+    nVertices = np.asarray(thalwegData["x"]).size
+    if vertexKeys is not None:
+        vertexKeys = set(vertexKeys) | {"x", "y"}
+    thalwegValues = {}
+    vertexValues = {}
+    for key, value in thalwegData.items():
+        array = np.asarray(value)
+        if array.ndim == 0:
+            thalwegValues[key] = array.item()
+        elif array.ndim == 1 and array.size == nVertices and (vertexKeys is None or key in vertexKeys):
+            vertexValues[key] = array
+        else:
+            log.debug(f"Thalweg value {key} with shape {array.shape} is not exported")
+    return thalwegValues, vertexValues
+
+
+def addColumnsCaseInsensitive(columns, newColumns):
+    """
+    add columns to a column dictionary, skipping names that differ from an existing name only in upper/lower case
+    (column names in a GeoPackage are case-insensitive, e.g. zDelta and zdelta can not be written to one layer)
+
+    Parameters
+    -----------
+    columns: dict
+        existing columns (column name: values)
+    newColumns: dict
+        columns that are added (column name: values)
+
+    Returns
+    -----------
+    columns: dict
+        updated columns
+    """
+    existingNames = {name.lower(): name for name in columns}
+    for name, values in newColumns.items():
+        if name.lower() in existingNames:
+            log.debug(
+                f"Column {name} is not exported, because {existingNames[name.lower()]} already exists "
+                "(column names in a GeoPackage are case-insensitive)"
+            )
+            continue
+        columns[name] = values
+        existingNames[name.lower()] = name
+    return columns
+
+
+def getThalwegIdValues(titleVariables):
+    """
+    get the values that identify a thalweg (center of variable and release area ID or start cell)
+
+    Parameters
+    -----------
+    titleVariables: dict
+        contains "centerOf", "relId", "startRow" and "startCol" of the thalweg ("" if not used)
+
+    Returns
+    -----------
+    idValues: dict
+        the identifying values that are not empty, numbers are converted to int
+    """
+    idValues = {}
+    for key in ["centerOf", "relId", "startRow", "startCol"]:
+        value = str(titleVariables[key])
+        if value != "":
+            idValues[key] = int(value) if value.isdigit() else value
+    return idValues
+
+
+def thalwegToGeoDataFrames(thalwegData, idValues, crs, vertexKeys=None):
+    """
+    convert the data of one thalweg to one line and one point per vertex
+
+    Parameters
+    -----------
+    thalwegData: dict
+        thalweg data of one thalweg, contains at least the coordinates "x" and "y"
+    idValues: dict
+        values that identify the thalweg (e.g. centerOf, relId), added to the line and to every point
+    crs: rasterio.crs.CRS or None
+        coordinate reference system of the thalweg coordinates
+    vertexKeys: list or None
+        if given, only these keys (and "x", "y") are exported as values per vertex (see splitThalwegData)
+
+    Returns
+    -----------
+    lineFrame: geopandas.GeoDataFrame or None
+        one line with the values that exist once per thalweg, the number of vertices and the 2D length
+        (None if the thalweg has less than 2 vertices with valid coordinates)
+    pointFrame: geopandas.GeoDataFrame or None
+        one point per vertex with the values per vertex and the vertex index
+        (None if the thalweg has no vertex with valid coordinates)
+    """
+    thalwegValues, vertexValues = splitThalwegData(thalwegData, vertexKeys=vertexKeys)
+    valid = np.isfinite(vertexValues["x"]) & np.isfinite(vertexValues["y"])
+    nValid = int(valid.sum())
+    if nValid < valid.size:
+        log.warning(
+            f"Thalweg {idValues}: {valid.size - nValid} of {valid.size} vertices have no valid "
+            "coordinates and are not exported"
+        )
+    if nValid == 0:
+        return None, None
+
+    x = vertexValues["x"][valid]
+    y = vertexValues["y"][valid]
+    pointColumns = {key: np.full(nValid, value) for key, value in idValues.items()}
+    pointColumns["vertex"] = np.flatnonzero(valid)
+    pointColumns = addColumnsCaseInsensitive(
+        pointColumns, {key: values[valid] for key, values in vertexValues.items()}
+    )
+    pointFrame = gpd.GeoDataFrame(pointColumns, geometry=gpd.points_from_xy(x, y), crs=crs)
+
+    if nValid < 2:
+        log.warning(f"Thalweg {idValues}: less than 2 vertices with valid coordinates, no line is exported")
+        return None, pointFrame
+
+    line = LineString(np.column_stack([x, y]))
+    lineColumns = {key: [value] for key, value in idValues.items()}
+    lineColumns["nVertices"] = [nValid]
+    lineColumns["length2D"] = [line.length]
+    lineColumns = addColumnsCaseInsensitive(
+        lineColumns, {key: [value] for key, value in thalwegValues.items()}
+    )
+    lineFrame = gpd.GeoDataFrame(lineColumns, geometry=[line], crs=crs)
+    return lineFrame, pointFrame
+
+
+def exportThalwegsToGeopackage(fileDict, crs, outFile):
+    """
+    export the averaged and the extended thalwegs to one GeoPackage
+
+    Four layers are written:
+        - thalwegLines, thalwegPoints: the averaged thalwegs (as saved by com4FlowPy)
+        - extendedThalwegLines, extendedThalwegPoints: the extended and resampled thalwegs
+    The line layers contain one line per thalweg with the values that exist once per thalweg (e.g. alpha),
+    the point layers one point per thalweg vertex with the values per vertex (e.g. s, z, zdelta).
+
+    An existing GeoPackage is replaced.
+
+    Parameters
+    -----------
+    fileDict: dict
+        one entry per thalweg (as created in regionalThalwegAnalysis.regionalThalweg2DPlotMain) with
+        "pathDict" (containing "titleVariables"), "thalwegDataAveraged" (averaged thalweg data) and
+        "thalwegData" (extended thalweg data)
+    crs: rasterio.crs.CRS or None
+        coordinate reference system of the thalweg coordinates (e.g. of the DEM)
+    outFile: pathlib.Path
+        path to the GeoPackage
+
+    Returns
+    -----------
+    nFeatures: dict
+        number of features per written layer
+    """
+    outFile = pathlib.Path(outFile)
+    if crs is None:
+        log.warning(f"No coordinate reference system available, {outFile} is written without one")
+
+    # layer name: (key of the thalweg data in fileDict, keys exported per vertex (None: all))
+    layerData = {
+        "thalweg": ("thalwegDataAveraged", None),
+        "extendedThalweg": ("thalwegData", ["x", "y", "z", "s", "zdelta"]),
+    }
+    frames = {f"{layer}{geomType}": [] for layer in layerData for geomType in ["Lines", "Points"]}
+    for thalwegDict in fileDict.values():
+        idValues = getThalwegIdValues(thalwegDict["pathDict"]["titleVariables"])
+        for layer, (dataKey, vertexKeys) in layerData.items():
+            lineFrame, pointFrame = thalwegToGeoDataFrames(
+                thalwegDict[dataKey], idValues, crs, vertexKeys=vertexKeys
+            )
+            if lineFrame is not None:
+                frames[f"{layer}Lines"].append(lineFrame)
+            if pointFrame is not None:
+                frames[f"{layer}Points"].append(pointFrame)
+
+    if outFile.exists():
+        log.info(f"Replace existing GeoPackage {outFile}")
+        outFile.unlink()
+
+    nFeatures = {}
+    for layerName, frameList in frames.items():
+        if len(frameList) == 0:
+            log.warning(f"No features for layer {layerName}, the layer is not written")
+            continue
+        layerFrame = gpd.GeoDataFrame(pd.concat(frameList, ignore_index=True), crs=crs)
+        dataUtils.writeGeoData(layerFrame, outFile, driver="GPKG", layer=layerName)
+        nFeatures[layerName] = len(layerFrame)
+        log.info(f"Layer {layerName}: {len(layerFrame)} features written to {outFile}")
+    return nFeatures
 
 
 def getDataBoxplots(path, variable, centerOf, rho=200):

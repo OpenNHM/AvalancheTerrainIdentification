@@ -178,6 +178,13 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
                                      "thalwegDataAveraged": dataThalweg
                                      }
 
+    if cfgFlags.getboolean("exportThalwegGeopackage"):
+        outFileNamePart = tools.getOutFileNamePartly(
+            pathDict["titleVariables"], allThalwegs=(plotAllThalwegs or plotAllCenterOf)
+        )
+        outFile = savePath / f"thalwegs_{outFileNamePart}.gpkg"
+        tools.exportThalwegsToGeopackage(fileDict, demDict["header"]["crs"], outFile)
+
     # make plots
     for fileName in fileDict.keys():
         profileExtended = fileDict[fileName]["thalwegData"]
