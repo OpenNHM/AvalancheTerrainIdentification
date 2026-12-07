@@ -10,6 +10,8 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm
 import matplotlib.patheffects as pe
 from matplotlib.patches import Patch
+from matplotlib.lines import Line2D
+from matplotlib.ticker import MultipleLocator
 import geopandas as gpd
 
 import modules.mod3Map.regionalThalwegTools as tools
@@ -717,14 +719,17 @@ def plotEffectiveVsInputScatter(pathDictList, cfg, title="", comparisonSavePath=
     One plot is created per study area (scatter + regression line); the travel angle
     and the velocity pair are shown as two panels of one figure (ThalwegRegression_TravelAngleVelocity_*). Plus one
     combined plot per variable pair showing only the regression lines of all
-    study areas together for comparison (no scatter points there).
+    study areas together for comparison (no scatter points there). The regression lines of the
+    travel angle and the velocity pair are additionally shown together in one panel with twin axes
+    (ThalwegRegression_TravelAngleVelocityOverlay_*_comparison, see plotTravelAngleVelocityOverlay).
     A y = x reference line is added to every plot, and x- and y-axis share
     the same limits so the y = x line is shown as a true diagonal.
 
     For the velocity pair, size-class background shading is added, using the
     same colors as plotBoxplot: horizontal bands for the effective max.
     velocity (converted from the impressure size-class pressure limits), and
-    vertical bands for the input max. velocity (SIZECLASS velocityInSize1Max .. velocityInSize4Max).
+    vertical bands for the input max. velocity (computed from SIZECLASS uMaxSize2 and deltaUMax
+    as in mod2Mobility.sizeParameters.sizeToUmax, size class i ranges from size i to i + 1).
     Both are clipped to the region below the y = x diagonal,
     since they are shown starting from the left/bottom axis up to the
     diagonal. Since the input velocity boundaries no longer depend on the
@@ -809,11 +814,12 @@ def plotEffectiveVsInputScatter(pathDictList, cfg, title="", comparisonSavePath=
     ]
 
     # --- vertical (input velocity) class boundaries ---
-    # input velocity class boundaries (SIZECLASS velocityInSize1Max .. velocityInSize4Max)
-    xVelBoundaries = [
-        cfgSize.getfloat(f"velocityInSize{i}Max", fallback=default)
-        for i, default in zip(range(1, 5), [15, 30, 45, 60])
-    ]
+    # same function as the uMaxLim input values (mod2Mobility.sizeParameters.sizeToUmax):
+    # uMax(size) = uMaxSize2 + (size - 2) * deltaUMax, size class i ranges from size i to i + 1,
+    # i.e. its upper boundary is uMax(i + 1)
+    uMaxSize2 = cfgSize.getfloat("uMaxSize2")
+    deltaUMax = cfgSize.getfloat("deltaUMax")
+    xVelBoundaries = [uMaxSize2 + (i + 1 - 2) * deltaUMax for i in range(1, 5)]
 
     # per study area, these pairs are plotted side by side in one figure instead of separate figures
     panelTags = ["TravelAngle", "Velocity"]
@@ -916,6 +922,19 @@ def plotEffectiveVsInputScatter(pathDictList, cfg, title="", comparisonSavePath=
         plt.close(fig)
         log.info(f"Saved combined {fileTag} regression plot as {savePath / filename}")
 
+    # --- combined comparison figure with both panel pairs in ONE panel (twin axes, no shading) ---
+    if all(tag in comparisonPanelArgs for tag in panelTags):
+        fig = plotTravelAngleVelocityOverlay(
+            allData, allNames, comparisonPanelArgs["TravelAngle"][:4], comparisonPanelArgs["Velocity"][:4]
+        )
+        fig.suptitle(f"{title} comparison of study areas".strip())
+        fig.tight_layout()
+
+        filename = f"ThalwegRegression_TravelAngleVelocityOverlay_{simhashCombined}_{centerOf}{zdSuffix}_comparison.png"
+        fig.savefig(savePath / filename)
+        plt.close(fig)
+        log.info(f"Saved combined TravelAngleVelocityOverlay regression plot as {savePath / filename}")
+
     # --- one figure per study area with the panel pairs side by side ---
     for pathDict, areaName, panels in zip(pathDictList, allNames, panelData):
         tags = [tag for tag in panelTags if tag in panels]
@@ -972,34 +991,18 @@ def plotComparisonPanel(
         if True, the (shared) axis limits are set to the extent of the regression lines (plus a small
         margin) instead of sharedMin/sharedMax, so the regression lines fill the axis
     """
-    fitLines = []
-    for data, areaName in zip(allData, allNames):
-        x, y = data[xKey], data[yKey]
-        mask = ~np.isnan(x) & ~np.isnan(y)
-        x, y = x[mask], y[mask]
-
-        if len(x) < 2:
-            log.info(f"Not enough data for {areaName} ({xKey} vs {yKey}) to fit a regression line.")
-            continue
-
-        coeffs = np.polyfit(x, y, 1)
-        xFit = np.linspace(np.nanmin(x), np.nanmax(x), 100)
-        yFit = np.polyval(coeffs, xFit)
-        fitLines.append((xFit, yFit, f"{areaName} (n = {len(x)})"))
+    fitLines = _getRegressionLines(allData, allNames, xKey, yKey)
 
     if fitLimits and len(fitLines) > 0:
-        allFit = np.concatenate([np.concatenate([xFit, yFit]) for xFit, yFit, _ in fitLines])
-        fitMin, fitMax = np.nanmin(allFit), np.nanmax(allFit)
-        margin = 0.05 * (fitMax - fitMin) if fitMax > fitMin else 1.0
-        sharedMin, sharedMax = fitMin - margin, fitMax + margin
+        sharedMin, sharedMax = _getRegressionLineExtent(fitLines)
 
     if shadingEdges is not None:
         xEdges, yEdges, colors = shadingEdges
         _addSizeClassShading(ax, yEdges, colors, sharedMin, sharedMax, axis="y")
         _addSizeClassShading(ax, xEdges, colors, sharedMin, sharedMax, axis="x")
 
-    for xFit, yFit, label in fitLines:
-        ax.plot(xFit, yFit, zorder=4, label=label)
+    for _, n, xFit, yFit, label in fitLines:
+        ax.plot(xFit, yFit, zorder=4, label=f"{label} (n = {n})")
 
     ax.plot([sharedMin, sharedMax], [sharedMin, sharedMax], "k:", linewidth=1, zorder=4, label="y = x")
 
@@ -1011,6 +1014,172 @@ def plotComparisonPanel(
     ax.set_ylabel(ylabel)
     ax.legend()
     ax.grid(True, zorder=0)
+
+
+def plotTravelAngleVelocityOverlay(allData, allNames, alphaArgs, velocityArgs):
+    """
+    plot the regression lines of the travel angle pair (gammaEnd vs. alphaIn) and the velocity pair
+    (velocityEff vs. velocityIn) of all study areas in one panel (no scatter points, no size class shading)
+
+    The angle pair uses the top (input) and left (effective) axis, the velocity pair the bottom (input)
+    and right (effective) axis. Both pairs have identical x- and y-limits and the panel is square, so the
+    diagonal is the y = x line of both pairs. The limits are chosen such that both pairs have the same
+    number of tick intervals, so the grid lines of both pairs coincide.
+    Each study area has one color, the travel angle lines are solid, the velocity lines dashed.
+
+    Parameters
+    -----------
+    allData: list of dict
+        effective values per study area (as returned by tools.getEffectiveValues)
+    allNames: list of str
+        name of each study area (used in the legend)
+    alphaArgs, velocityArgs: tuple
+        (xKey, yKey, xlabel, ylabel) of the travel angle and the velocity pair
+
+    Returns
+    -----------
+    fig: matplotlib figure
+    """
+    xKeyA, yKeyA, xlabelA, ylabelA = alphaArgs
+    xKeyV, yKeyV, xlabelV, ylabelV = velocityArgs
+    linesAlpha = _getRegressionLines(allData, allNames, xKeyA, yKeyA)
+    linesVel = _getRegressionLines(allData, allNames, xKeyV, yKeyV)
+
+    (loA, stepA), (loV, stepV), nIntervals = _alignedAxisLimits(
+        _getRegressionLineExtent(linesAlpha, marginFactor=0.02),
+        _getRegressionLineExtent(linesVel, marginFactor=0.02),
+    )
+    hiA, hiV = loA + nIntervals * stepA, loV + nIntervals * stepV
+
+    fig, axVel = plt.subplots(figsize=(8, 8))
+    axVel.set_box_aspect(1)
+    # second axis on top of the velocity axis, sharing its position (alpha: top and left axis)
+    axAlpha = axVel.inset_axes([0, 0, 1, 1])
+    axAlpha.patch.set_visible(False)
+
+    for iArea, _, xFit, yFit, _ in linesVel:
+        axVel.plot(xFit, yFit, color=f"C{iArea}", linestyle="--", zorder=4)
+    for iArea, _, xFit, yFit, _ in linesAlpha:
+        axAlpha.plot(xFit, yFit, color=f"C{iArea}", linestyle="-", zorder=4)
+    axVel.plot([loV, hiV], [loV, hiV], "k:", linewidth=1, zorder=4)
+
+    for ax, lo, hi, step in [(axVel, loV, hiV, stepV), (axAlpha, loA, hiA, stepA)]:
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(lo, hi)
+        ax.xaxis.set_major_locator(MultipleLocator(step))
+        ax.yaxis.set_major_locator(MultipleLocator(step))
+
+    axVel.xaxis.tick_bottom()
+    axVel.yaxis.tick_right()
+    axVel.yaxis.set_label_position("right")
+    axVel.set_xlabel(xlabelV)
+    axVel.set_ylabel(ylabelV)
+    axAlpha.xaxis.tick_top()
+    axAlpha.xaxis.set_label_position("top")
+    axAlpha.yaxis.tick_left()
+    axAlpha.set_xlabel(xlabelA)
+    axAlpha.set_ylabel(ylabelA)
+    # grid lines of both pairs coincide, so only the velocity grid is drawn
+    axVel.grid(True, zorder=0)
+
+    # legend: one entry per study area (color), plus the line style of each pair
+    nAlpha = {iArea: n for iArea, n, _, _, _ in linesAlpha}
+    nVel = {iArea: n for iArea, n, _, _, _ in linesVel}
+    handles = []
+    for iArea, areaName in enumerate(allNames):
+        if iArea not in nAlpha and iArea not in nVel:
+            continue
+        nLabel = rf"n$_\alpha$ = {nAlpha.get(iArea, 0)}, n$_u$ = {nVel.get(iArea, 0)}"
+        handles.append(Patch(color=f"C{iArea}", label=f"{areaName} ({nLabel})"))
+    handles += [
+        Line2D([], [], color="k", linestyle="-", label="travel angle vs. alpha (top / left axis)"),
+        Line2D([], [], color="k", linestyle="--", label="max. velocity (bottom / right axis)"),
+        Line2D([], [], color="k", linestyle=":", linewidth=1, label="y = x"),
+    ]
+    axAlpha.legend(handles=handles, loc="upper left")
+
+    return fig
+
+
+def _getRegressionLines(allData, allNames, xKey, yKey):
+    """
+    linear regression line of yKey vs. xKey per study area (over the data range of xKey)
+
+    Returns
+    -----------
+    fitLines: list of tuple
+        (index of study area, number of values, xFit, yFit, name of study area) per study area
+        with at least two valid values
+    """
+    fitLines = []
+    for iArea, (data, areaName) in enumerate(zip(allData, allNames)):
+        x, y = data[xKey], data[yKey]
+        mask = ~np.isnan(x) & ~np.isnan(y)
+        x, y = x[mask], y[mask]
+
+        if len(x) < 2:
+            log.info(f"Not enough data for {areaName} ({xKey} vs {yKey}) to fit a regression line.")
+            continue
+
+        coeffs = np.polyfit(x, y, 1)
+        xFit = np.linspace(np.nanmin(x), np.nanmax(x), 100)
+        yFit = np.polyval(coeffs, xFit)
+        fitLines.append((iArea, len(x), xFit, yFit, areaName))
+    return fitLines
+
+
+def _getRegressionLineExtent(fitLines, marginFactor=0.05):
+    """common min. and max. of the x- and y-values of all regression lines, plus a margin of
+    marginFactor * range (1 if the range is 0); (0, 1) if there is no regression line"""
+    if len(fitLines) == 0:
+        return 0.0, 1.0
+    allFit = np.concatenate([np.concatenate([xFit, yFit]) for _, _, xFit, yFit, _ in fitLines])
+    fitMin, fitMax = np.nanmin(allFit), np.nanmax(allFit)
+    margin = marginFactor * (fitMax - fitMin) if fitMax > fitMin else 1.0
+    return fitMin - margin, fitMax + margin
+
+
+def _alignedAxisLimits(limitsA, limitsB, nIntervalsRange=range(4, 9)):
+    """
+    lower axis limit and tick step for two variables shown on twin axes, so that both cover their
+    limits with the same number of "nice" tick intervals (step 1, 2, 2.5 or 5 x 10^k) and their tick
+    marks (and grid lines) coincide. The number of intervals with the least unused axis range is chosen.
+
+    Parameters
+    -----------
+    limitsA, limitsB: tuple
+        (min, max) that has to be covered by the axis of variable A and B
+    nIntervalsRange: iterable of int
+        number of tick intervals to test
+
+    Returns
+    -----------
+    (loA, stepA), (loB, stepB), nIntervals: lower axis limit and tick step of A and B, number of intervals;
+        upper axis limit = lo + nIntervals * step
+    """
+
+    def _niceAxis(limits, nIntervals):
+        rawStep = (limits[1] - limits[0]) / nIntervals
+        exponent = np.floor(np.log10(rawStep))
+        candidates = sorted(m * 10**e for e in (exponent, exponent + 1) for m in (1, 2, 2.5, 5))
+        for step in [s for s in candidates if s >= rawStep]:
+            lo = np.floor(limits[0] / step) * step
+            if lo + nIntervals * step >= limits[1]:
+                return lo, step
+        # not reached: step >= 5 * rawStep always covers the limits
+        return limits[0], rawStep
+
+    best = None
+    for nIntervals in nIntervalsRange:
+        loA, stepA = _niceAxis(limitsA, nIntervals)
+        loB, stepB = _niceAxis(limitsB, nIntervals)
+        # fraction of the axis range covered by the limits (product of both variables)
+        coverageA = (limitsA[1] - limitsA[0]) / (nIntervals * stepA)
+        coverageB = (limitsB[1] - limitsB[0]) / (nIntervals * stepB)
+        coverage = coverageA * coverageB
+        if best is None or coverage > best[0]:
+            best = (coverage, (loA, stepA), (loB, stepB), nIntervals)
+    return best[1:]
 
 
 def plotRegressionPanel(ax, x, y, areaName, xlabel, ylabel, sharedMin, sharedMax, shadingEdges=None):

@@ -221,8 +221,9 @@ def thalwegAnalysisMain(avaDir=None, cfgThalwegAnalysis=None):
 
 def setVelocityInSizeClasses(regThalwegCfg, compParamsCfg):
     """
-    set the input max. velocity size class boundaries (SIZECLASS velocityInSize1Max .. velocityInSize4Max)
-    of the thalweg analysis with the same function as the uMaxLim input values
+    set uMaxSize2 and deltaUMax of the thalweg analysis (SIZECLASS) to the values of the
+    size dependent parameterization, so the input max. velocity size class boundaries are computed with
+    the same function as the uMaxLim input values
     (uMax(size) = uMaxSize2 + (size - 2) * deltaUMax, see mod2Mobility.sizeParameters.sizeToUmax);
     size class i ranges from size i to i + 1, i.e. its maximum is uMax(i + 1)
 
@@ -236,13 +237,12 @@ def setVelocityInSizeClasses(regThalwegCfg, compParamsCfg):
     log = logging.getLogger("avaframe.workflows.runThalwegAnalysis")
     uMaxSize2 = compParamsCfg["avaSIZE"].getfloat("uMaxSize2")
     deltaUMax = compParamsCfg["avaSIZE"].getfloat("deltaUMax")
-    for i in range(1, 5):
-        velocityMax = uMaxSize2 + (i + 1 - 2) * deltaUMax
-        regThalwegCfg["SIZECLASS"][f"velocityInSize{i}Max"] = str(velocityMax)
+    regThalwegCfg["SIZECLASS"]["uMaxSize2"] = str(uMaxSize2)
+    regThalwegCfg["SIZECLASS"]["deltaUMax"] = str(deltaUMax)
     log.info(
         f"Input max. velocity size class boundaries from uMaxSize2 = {uMaxSize2} m/s and deltaUMax = "
         f"{deltaUMax} m/s: "
-        + ", ".join(f"size {i}: {regThalwegCfg['SIZECLASS'][f'velocityInSize{i}Max']} m/s" for i in range(1, 5))
+        + ", ".join(f"size {i}: {uMaxSize2 + (i - 1) * deltaUMax:.1f} m/s" for i in range(1, 5))
     )
 
 
