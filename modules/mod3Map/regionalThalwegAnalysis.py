@@ -98,6 +98,10 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
         "simHash": simhash,
     }
 
+    # if True, the extended thalwegs are clipped to their process path before they are saved
+    clipToPath = cfg["GENERAL"].getboolean("clipExtendedThalwegToPath", fallback=False)
+    pathPolygons = tools.getPathPolygons(pathToOutput) if clipToPath else None
+
     # read in thalweg data
     if plotAllCenterOf:
         log.info(f"Plot all thalweg data that can be found in {pathToOutput}/ThalwegData.")
@@ -118,8 +122,11 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
             nameParts = stem.split("_")
             if len(nameParts) == 4:
                 _, centerOf, startRow, startCol = stem.split("_")
+                relId = ""
             elif len(nameParts) == 3:
                 _, centerOf, relId = stem.split("_")
+                startRow = ""
+                startCol = ""
             pathDictLoop = copy.deepcopy(pathDict)
 
             pathDictLoop["titleVariables"]["startRow"] = startRow
@@ -149,6 +156,13 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
                     zDeltaRasterFile, profileExtended["x"], profileExtended["y"]
                 )
 
+            # velocity along the extended thalweg (from zdelta)
+            profileExtended["velocity"] = helper.zDelta2velocity(profileExtended["zdelta"])
+
+            if clipToPath:
+                relIdClip = tools.getRelIdFromThalwegFile(thalwegDataFile.name)
+                profileExtended, _ = tools.getProfileInPath(pathToOutput, profileExtended, relIdClip, pathPolygons)
+
             fileDict[thalwegDataFile] = {"pathDict": pathDictLoop, "thalwegData": profileExtended,
                                          "thalwegDataAveraged": dataThalweg
                                          }
@@ -173,10 +187,24 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
                 zDeltaRasterFile, profileExtended["x"], profileExtended["y"]
             )
 
+        # velocity along the extended thalweg (from zdelta)
+        profileExtended["velocity"] = helper.zDelta2velocity(profileExtended["zdelta"])
+
+        if clipToPath:
+            relIdClip = int(relId) if str(relId) != "" else None
+            profileExtended, _ = tools.getProfileInPath(pathToOutput, profileExtended, relIdClip, pathPolygons)
+
         tools.saveExtPickle(profileExtended, thalwegDataFile)
         fileDict[thalwegDataFile] = {"pathDict": pathDict, "thalwegData": profileExtended,
                                      "thalwegDataAveraged": dataThalweg
                                      }
+
+    if cfgFlags.getboolean("exportThalwegGeopackage"):
+        outFileNamePart = tools.getOutFileNamePartly(
+            pathDict["titleVariables"], allThalwegs=(plotAllThalwegs or plotAllCenterOf)
+        )
+        outFile = savePath / f"thalwegs_{outFileNamePart}.gpkg"
+        tools.exportThalwegsToGeopackage(fileDict, demDict["header"]["crs"], outFile)
 
     # make plots
     for fileName in fileDict.keys():
