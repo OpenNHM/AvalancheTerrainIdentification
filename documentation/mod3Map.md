@@ -98,7 +98,9 @@ For a given avalanche directory and simulation (`simhash`), `regionalThalweg2DPl
    res_<simhash>/thalwegData`), and derives an extended and resampled profile
    via AvaFrame's [preparePathGeneralMain](https://docs.avaframe.org/en/latest/moduleAna5Utils.html) and saves the
    extended profile (prefixed `extended_`) alongside the original pickle file.
-3. Generates the plots enabled via the `[FLAGS]` configuration (see below).
+3. If `exportThalwegGeopackage = True` (in `[FLAGS]`), exports the thalwegs to a GeoPackage (see
+   [GeoPackage Export](#geopackage-export)).
+4. Generates the plots enabled via the `[FLAGS]` configuration (see below).
 
  
 ---
@@ -137,6 +139,24 @@ distribution to be related directly to avalanche size.
 
 ---
 
+## GeoPackage Export
+
+If the flag `exportThalwegGeopackage` is `True`, the thalwegs are written to
+`Outputs/regionalThalwegPlot/thalwegs_<simHash>_<centerOf>.gpkg` (an existing file is replaced) for use in a GIS.
+The coordinate reference system is taken from the DEM. The GeoPackage contains four layers:
+
+| Layer                   | Geometry                        | Attributes                                                                                        |
+|-------------------------|---------------------------------|---------------------------------------------------------------------------------------------------|
+| `thalwegLines`          | one line per averaged thalweg   | thalweg ID (`centerOf`, `relId` or `startRow`/`startCol`), `nVertices`, `length2D`, values that exist once per thalweg (e.g. `alpha`, `exponent`, `numberGen`) |
+| `thalwegPoints`         | one point per averaged vertex   | thalweg ID, `vertex` index, values per vertex (e.g. `s`, `z`, `zDelta`, `travelLength`)            |
+| `extendedThalwegLines`  | one line per extended thalweg   | as `thalwegLines`, plus the values of the extension (e.g. `indStartMassAverage`, `indEndMassAverage`) |
+| `extendedThalwegPoints` | one point per extended vertex   | thalweg ID, `vertex` index, `x`, `y`, `z`, `s`, `zdelta` of the extended thalweg                  |
+
+Vertices without valid coordinates are skipped. As column names in a GeoPackage are case-insensitive, of two
+values whose names only differ in upper/lower case (e.g. `zDelta` and `zdelta`) only the first one is exported.
+
+---
+
 ## Input Files
 
 ```text
@@ -156,13 +176,14 @@ distribution to be related directly to avalanche size.
 
 ## Output Files
 
-All plots are saved to `Outputs/regionalThalwegPlot`:
+All plots and the GeoPackage are saved to `Outputs/regionalThalwegPlot`:
 
 ```text
 <avaDir>/
 └── Outputs/
     └── regionalThalwegPlot/
-        └── thalweg analysis plots (*.png)
+        ├── thalweg analysis plots (*.png)
+        └── thalwegs_<simHash>_<centerOf>.gpkg   (if exportThalwegGeopackage = True)
 ```
 
 The extended thalweg profiles (`extended_thalwegData_*.pickle`) are saved alongside the original pickle files in

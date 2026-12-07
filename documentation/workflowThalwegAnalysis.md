@@ -65,7 +65,8 @@ simulation results.
 Uses [regional thalweg analysis documentation](mod3Map.md#regional-thalweg-analysis).
 
 `regionalThalwegAnalysis.regionalThalweg2DPlotMain` is called with the `com4FlowPy` result, generating the thalweg
-analyses plots.
+analyses plots. If `exportThalwegGeopackage = True` (in `mod3Map_regionalThalwegAnalysis_override`), the thalwegs are
+also exported as lines and points to a [GeoPackage](mod3Map.md#geopackage-export).
 
 ---
 
@@ -121,7 +122,7 @@ If `runFlowPy = False`, an existing `com4FlowPy` result (including its `thalwegD
 │   ├── com4FlowPy/
 │   │   └── peakFiles/
 │   │       └── res_<FlowPyHash>/          # com4FlowPy simulation + thalweg data (Step 1)
-│   └── regionalThalwegPlot/               # thalweg plots and statistics (Step 2)
+│   └── regionalThalwegPlot/               # thalweg plots, statistics and GeoPackage (Step 2)
 └── Work/
     └── praPrepForFlowPy/                  # intermediate PRA rasterization files (Step 1)
 ```

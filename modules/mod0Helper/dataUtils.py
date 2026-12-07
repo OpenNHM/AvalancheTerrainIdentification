@@ -149,7 +149,7 @@ def readGeoData(path: PathLike, columns=None) -> gpd.GeoDataFrame:
     return gpd.read_file(path, **kwargs)
 
 
-def writeGeoData(gdf: gpd.GeoDataFrame, path: PathLike, driver: str = "GeoJSON") -> None:
+def writeGeoData(gdf: gpd.GeoDataFrame, path: PathLike, driver: str = "GeoJSON", layer: str = None) -> None:
     """Write a vector or GeoParquet dataset.
 
     Parameters
@@ -160,14 +160,18 @@ def writeGeoData(gdf: gpd.GeoDataFrame, path: PathLike, driver: str = "GeoJSON")
         Output dataset path.
     driver : str, optional
         Vector output driver. The default is ``GeoJSON``.
+    layer : str, optional
+        Name of the layer, for drivers with several layers per file (e.g. ``GPKG``). An existing layer
+        with this name is replaced, other layers in the file are kept. Ignored for GeoParquet.
+        By default, the driver's default layer name is used.
     """
     path = pathlib.Path(path)
     if path.suffix.lower() in (".parquet", ".geoparquet"):
         gdf.to_parquet(path, index=False)
     elif _HAS_PYOGRIO:
-        pyogrio.write_dataframe(gdf, path, driver=driver)
+        pyogrio.write_dataframe(gdf, path, driver=driver, layer=layer)
     else:
-        gdf.to_file(path, driver=driver)
+        gdf.to_file(path, driver=driver, layer=layer)
 
 
 def saveRaster(
