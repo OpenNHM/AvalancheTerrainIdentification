@@ -97,10 +97,29 @@ For a given avalanche directory and simulation (`simhash`), `regionalThalweg2DPl
 2. Loads the corresponding pre-computed thalweg data (`.pickle` files, from `Outputs/<module>/peakFiles/
    res_<simhash>/thalwegData`), and derives an extended and resampled profile
    via AvaFrame's [preparePathGeneralMain](https://docs.avaframe.org/en/latest/moduleAna5Utils.html) and saves the
-   extended profile (prefixed `extended_`) alongside the original pickle file.
+   extended profile (prefixed `extended_`) alongside the original pickle file. If `clipExtendedThalwegToPath = True`,
+   the extended profile is first clipped to its process path
+   (see [Clipping to the Process Path](#clipping-to-the-process-path)).
 3. If `exportThalwegGeopackage = True` (in `[FLAGS]`), exports the thalwegs to a GeoPackage (see
    [GeoPackage Export](#geopackage-export)).
 4. Generates the plots enabled via the `[FLAGS]` configuration (see below).
+
+### Clipping to the Process Path
+
+The top and bottom extension of a thalweg can reach beyond the simulated process path (e.g. above the release area or
+beyond the runout). If `clipExtendedThalwegToPath = True`, the extended thalweg itself is clipped before it is saved as
+`extended_thalwegData_*.pickle`, so the clipped thalweg is also used in the maps (`plotAllThalwegLocations`/
+`plotThalweg2D` with `2DExtendedThalwegs = True`, `plotThalwegLocation`), the altitude plot and the GeoPackage export
+(attribute `processPath`: `pathPolygon` or the name of the raster). The statistics (e.g. `travelLengthMax`, maxima read
+from result rasters) and the 2D thalweg plot (`plotThalweg2D`)
+always only use the part within the process path.
+
+The process path of a thalweg is
+
+- the **path polygon of its release area** (`relId`) from the com4FlowPy output
+  `res_<simhash>/*_pathPolygons.geojson` (written if `relIdPolygon` is in the `outputFiles` of com4FlowPy), or, if no
+  path polygon is available (e.g. thalwegs per start cell),
+- the cells with **flux > 0** (if no flux raster exists: cellCounts > 0) of the whole simulation.
 
  
 ---
@@ -170,6 +189,7 @@ values whose names only differ in upper/lower case (e.g. `zDelta` and `zdelta`) 
         └── peakFiles/
             └── res_<simhash>/
                 ├── <result rasters> (e.g. zdelta, flux, fpTravelAngleMax, cellCounts)
+                ├── *_pathPolygons.geojson (optional, process paths of the thalwegs)
                 └── thalwegData/
                     └── thalwegData_<centerOf>_<relId or startRow_startCol>.pickle
 ```

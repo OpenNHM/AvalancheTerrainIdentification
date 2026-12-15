@@ -10,7 +10,6 @@ import rasterio
 import logging
 import os
 import pickle
-import copy
 from shapely.geometry import LineString
 
 import modules.mod0Helper.helpFunctions as helper
@@ -230,7 +229,7 @@ def interpolateValueFromAveragedToExtended(averagedProfile, extendedProfile, var
     return extendedProfile
 
 
-def getThalwegValuesFromRaster(rasterFile, x, y):
+def getThalwegValuesFromRaster(rasterFile, x, y, interp="bilinear"):
     """
     project thalweg coordinates to raster and extract values
 
@@ -242,6 +241,8 @@ def getThalwegValuesFromRaster(rasterFile, x, y):
         x coordinates of thalweg
     y: np array
         y coordinates of thalweg
+    interp: str
+        interpolation method: "bilinear" or "nearest" (e.g. for raster containing ids)
 
     Returns
     ------------
@@ -260,60 +261,134 @@ def getThalwegValuesFromRaster(rasterFile, x, y):
         csz=header["cellsize"],
         xllc=header["xllcenter"],
         yllc=header["yllcenter"],
+        interp=interp,
     )
     return thalwegValues
 
 
-def getProfileInPath(pathOutput, profile):
+def getPathPolygons(pathToOutput):
+    """read the process path polygons (one per release area, column PRA_id)
+
+    Parameters
+    --------------
+    pathToOutput: pathlib Path
+        path to the simulation results
+
+    Returns
+    --------------
+    pathPolygons: geopandas GeoDataFrame or None
+        process path polygons, None if no *_pathPolygons.geojson exists
     """
-    get location and profile within the flow path
+    pathPolygonFiles = sorted(pathlib.Path(pathToOutput).glob("*_pathPolygons.geojson"))
+    if len(pathPolygonFiles) == 0:
+        log.warning(
+            f"No *_pathPolygons.geojson found in {pathToOutput}, the process path is taken from the flux raster."
+        )
+        return None
+    polygons = gpd.read_file(pathPolygonFiles[0])
+    return polygons
+
+
+def getRelIdFromThalwegFile(fileName):
+    """get the release area id from a thalweg file name
+
+    thalwegData_<centerOf>_<relId>.pickle (or extended_thalwegData_...) contains the release area id,
+    thalwegData_<centerOf>_<startRow>_<startCol>.pickle does not
+
+    Returns
+    --------------
+    relId: int or None
+        release area id, None if the thalweg is defined by its start cell
+    """
+    stem = pathlib.Path(fileName).stem.removeprefix("extended_")
+    nameParts = stem.split("_")
+    if len(nameParts) == 3:
+        return int(nameParts[2])
+    return None
+
+
+def getProfileInPath(pathOutput, profile, relId=None, pathPolygons=None):
+    """
+    get location and profile within the process path
+
+    If the release area id (relId) and the process path polygons are available, the process path is the
+    polygon of this release area. Otherwise all cells with flux > 0 (of all release areas, if no flux raster
+    exists: cellCounts > 0) are used.
+    Starting from the mass averaged part of the profile (indStartMassAverage to indEndMassAverage, if not
+    given: the whole profile), the points are kept as long as they are within the process path (the profile
+    ends at the last point within the process path). The mass averaged part is not clipped, s is recomputed
+    (starting with 0) and the indices of the mass averaged part are updated.
 
     Parameters
     --------------
     pathOutput: pathlib Path
         path to Output folder
     profile: dict
-        contains profile parameters
+        contains profile parameters (at least x and y, values per point: z, s, zdelta)
+    relId: int or None
+        release area id of the thalweg
+    pathPolygons: geopandas GeoDataFrame or None
+        process path polygons (see getPathPolygons)
 
     Returns
     --------------
     profileInPath: dict
-        contains profile parameters within the flow path
-    indInpath: numpy array
-        indices of the original profile that are within the flow path
-
+        profile within the process path (the other values of profile are kept), "processPath" contains
+        what defines the process path ("pathPolygon" or the name of the raster)
+    indInPath: numpy array
+        indices of the original profile that are within the process path
     """
-    x = profile["x"]
-    y = profile["y"]
-    z = profile["z"]
-    try:
-        file = getRasterFile(pathOutput, variable="flux")
-    except:
-        file = getRasterFile(pathOutput, variable="cellCounts")
-    fluxAlongThalweg = getThalwegValuesFromRaster(file, x, y)
+    x = np.asarray(profile["x"], dtype=float)
+    y = np.asarray(profile["y"], dtype=float)
+    nPoints = x.size
+    if nPoints == 0:
+        return dict(profile), np.array([], dtype=int)
 
-    # only use these values that are within the avalanche path
-    # and add those values from the corner
-    indInPath = np.where(fluxAlongThalweg > 0)[0]
-    if indInPath.size > 0:
-        if indInPath[0] > 0:
-            indInPath = np.append(indInPath[0] - 1, indInPath)
-        if (indInPath[-1] + 1) < len(fluxAlongThalweg):
-            indInPath = np.append(indInPath, indInPath[-1] + 1)
+    processPath = None
+    if relId is not None and pathPolygons is not None:
+        processPath = pathPolygons.loc[pathPolygons["PRA_id"] == relId, "geometry"]
+        if len(processPath) != 1:
+            log.warning(
+                f"{len(processPath)} process paths with id {relId} found, the flux raster is used instead."
+            )
+            processPath = None
 
-        x = x[indInPath]
-        y = y[indInPath]
-        s = np.append([0], gT.computeLengthOfLine2D(x, y))
-        z = z[indInPath]
-
-        profileInPath = {"x": x, "y": y, "s": s, "z": z}
-
-        if "zdelta" in profile:
-            zdelta = profile["zdelta"][indInPath]
-            profileInPath["zdelta"] = zdelta
-
+    if processPath is not None:
+        pointsThalweg = gpd.GeoSeries(gpd.points_from_xy(x, y))
+        inPath = pointsThalweg.covered_by(processPath.iloc[0]).to_numpy()
+        source = "pathPolygon"
     else:
-        profileInPath = copy.deepcopy(profile)
+        try:
+            file = getRasterFile(pathOutput, variable="flux")
+        except FileNotFoundError:
+            file = getRasterFile(pathOutput, variable="cellCounts")
+        # value of the nearest cell (nan outside the raster)
+        inPath = getThalwegValuesFromRaster(file, x, y, interp="nearest") > 0
+        source = file.stem
+
+    indEnd = min(int(profile.get("indEndMassAverage", nPoints - 1)), nPoints - 1)
+    indStart = min(max(int(profile.get("indStartMassAverage", 0)), 0), indEnd)
+
+    # continuous part of the profile within the process path, starting from the mass averaged part
+    iFirst = indStart
+    while iFirst > 0 and inPath[iFirst - 1]:
+        iFirst -= 1
+    iLast = indEnd
+    while iLast < nPoints - 1 and inPath[iLast + 1]:
+        iLast += 1
+
+    pointKeys = [
+        key for key in ["x", "y", "z", "s", "zdelta"] if key in profile and np.size(profile[key]) == nPoints
+    ]
+    clipped = {key: np.asarray(profile[key], dtype=float)[iFirst : iLast + 1] for key in pointKeys}
+    clipped["s"] = np.append([0], gT.computeLengthOfLine2D(clipped["x"], clipped["y"]))
+
+    profileInPath = dict(profile)
+    profileInPath.update(clipped)
+    profileInPath["indStartMassAverage"] = indStart - iFirst
+    profileInPath["indEndMassAverage"] = indEnd - iFirst
+    profileInPath["processPath"] = source
+    indInPath = np.arange(iFirst, iLast + 1)
     return profileInPath, indInPath
 
 
@@ -619,6 +694,7 @@ def maxParameterOfAllThalwegs(path, variableList, centerOf):
     if type(variableList) == str:
         variableList = [variableList]
     variableValues = {}
+    pathPolygons = getPathPolygons(path)
     for variable in variableList:
         variableValues[variable] = []
         variableValues["velocity"] = []
@@ -629,7 +705,8 @@ def maxParameterOfAllThalwegs(path, variableList, centerOf):
                 # Construct full file path
                 filePath = path / "thalwegData" / filename
                 data = np.load(filePath, allow_pickle="TRUE")
-                profileInPath, _ = getProfileInPath(path, data)
+                relId = getRelIdFromThalwegFile(filename)
+                profileInPath, _ = getProfileInPath(path, data, relId, pathPolygons)
                 x = profileInPath["x"]
                 y = profileInPath["y"]
 
