@@ -6,7 +6,8 @@ import numpy as np
 import logging
 from cmcrameri import cm as cmapCrameri
 import matplotlib.pyplot as plt
-from matplotlib.colors import BoundaryNorm
+from matplotlib.colors import BoundaryNorm, ListedColormap
+from matplotlib.cm import ScalarMappable
 import matplotlib.patheffects as pe
 from matplotlib.patches import Patch
 import geopandas as gpd
@@ -142,7 +143,7 @@ def plotField(ax, fig, pathDict, variable):
     return ax
 
 
-def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg):
+def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg, pMaxThalweg=None):
     """make a raster plot for FlowPy output
 
     Parameters
@@ -161,6 +162,8 @@ def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg):
         y coordinates of all thalwegs
     dataThalweg: dict
         profile of thalweg that is highlighted here
+    pMaxThalweg: list, optional
+        maximum impact pressure [kPa] of each thalweg (same order as xThalweg)
 
     Returns
     -----------
@@ -175,14 +178,40 @@ def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg):
     centerOf = pathDict["titleVariables"]["centerOf"]
     colorPra = cfg["GENERAL"].get("colorPra")
 
+    colorBySize = cfg["FLAGS"].getboolean("colorThalwegByDestructiveSize", fallback=False)
+    # transparency of the thalweg lines colored by destructive size
+    alphaThalweg = 0.7
+
     ax = plotField(ax, fig, pathDict, variable)
     # ax.scatter(xThalweg, yThalweg, c="r", s=0.3, zorder=5, label=f"thalweg {centerOf}")
     # ax.scatter(xThalweg[0], yThalweg[0], c="b", s=2.0, zorder=6, label="startcell")
-    for i, (x, y) in enumerate(zip(xThalweg, yThalweg)):
-        # all thalwegs are only plotted when in cfg: relId is empty
-        ax.plot(x, y, "-", c="k", linewidth=1, zorder=5, label=f"Thalweg" if i == 0 else None)
-    ax.plot(dataThalweg["x"], dataThalweg["y"], "-", c=colorThalweg, zorder=6)
-    ax.legend()
+    if pMaxThalweg is not None:
+        pMaxThalweg = np.asarray(pMaxThalweg, dtype=float)
+    if colorBySize and pMaxThalweg is not None and np.any(np.isfinite(pMaxThalweg)):
+        # color each thalweg by its destructive size (derived from the max. impact pressure),
+        # with the same size classes and colors as in the statistic boxplots;
+        # thalwegs without a valid pressure are grey dashed
+        cfgSize = cfg["SIZECLASS"]
+        sizeThalweg = tools.getDestructiveSize(pMaxThalweg, cfgSize)
+        colorsSize = ["#" + cfgSize[f"colorSize{i}"] for i in range(1, 6)]
+        for x, y, size in zip(xThalweg, yThalweg, sizeThalweg):
+            if np.isfinite(size):
+                ax.plot(x, y, "-", c=colorsSize[int(size) - 1], linewidth=1.5, alpha=alphaThalweg, zorder=5)
+            else:
+                ax.plot(x, y, "--", c="darkgrey", linewidth=1.0, zorder=5)
+        cmapSize = ListedColormap(colorsSize)
+        normSize = BoundaryNorm(np.arange(0.5, 6.5), cmapSize.N)
+        sm = ScalarMappable(norm=normSize, cmap=cmapSize)
+        fig.colorbar(
+            sm, ax=ax, ticks=np.arange(1, 6), label="Thalweg destructive size",
+            shrink=0.8, aspect=30, pad=0.02,
+        )
+    else:
+        for i, (x, y) in enumerate(zip(xThalweg, yThalweg)):
+            # all thalwegs are only plotted when in cfg: relId is empty
+            ax.plot(x, y, "-", c="k", linewidth=1, zorder=5, label=f"Thalweg" if i == 0 else None)
+        ax.plot(dataThalweg["x"], dataThalweg["y"], "-", c=colorThalweg, zorder=6)
+        ax.legend()
 
     if thalwegPra:
         ax = addReleaseAreaToPlot(ax, pathDict, colorPra=f"#{colorPra}", linewidth=0.7)
@@ -487,7 +516,7 @@ def plotBoxplot(pathDictList, cfg, title=""):
             f"{class_lab} 2",
             ha="center",
             va="center",
-            color="#008000",
+            color="#" + cfgSize["colorSize2"],
             fontsize=13,
         )
         ax2.text(
@@ -496,7 +525,7 @@ def plotBoxplot(pathDictList, cfg, title=""):
             f"{class_lab} 3",
             ha="center",
             va="center",
-            color="#ff9a00",
+            color="#" + cfgSize["colorSize3"],
             fontsize=13,
         )
         ax2.text(
@@ -639,7 +668,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 1",
             ha="center",
             va="center",
-            color="#008B8B",
+            color="#" + cfgSize["colorSize1"],
             fontsize=13,
         )
         ax2.text(
@@ -648,7 +677,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 2",
             ha="center",
             va="center",
-            color="#4682B4",
+            color="#" + cfgSize["colorSize2"],
             fontsize=13,
         )
         ax2.text(
@@ -657,7 +686,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 3",
             ha="center",
             va="center",
-            color="#6495ED",
+            color="#" + cfgSize["colorSize3"],
             fontsize=13,
         )
         ax2.text(
@@ -666,7 +695,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 4",
             ha="center",
             va="center",
-            color="#CD5C5C",
+            color="#" + cfgSize["colorSize4"],
             fontsize=13,
         )
         ax2.text(
@@ -675,7 +704,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 5",
             ha="center",
             va="center",
-            color="#B22222",
+            color="#" + cfgSize["colorSize5"],
             fontsize=13,
         )
         ax2.set_yticks([ysize1Max, ysize2Max, ysize3Max, ysize4Max])

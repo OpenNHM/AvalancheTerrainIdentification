@@ -234,6 +234,7 @@ def plotThalweg2D(pathDict, cfg, dataThalweg, onlyField=False):
             files = list(folder.glob(f"thalwegData_{centerOf}*"))
         x = []
         y = []
+        pMax = []
 
         for thalwegFile in files:
             data = np.load(thalwegFile, allow_pickle="TRUE")
@@ -242,14 +243,16 @@ def plotThalweg2D(pathDict, cfg, dataThalweg, onlyField=False):
 
             y.append(newY)
             x.append(newX)
+            pMax.append(tools.getMaxImpactPressureThalweg(data, cfg["GENERAL"].getfloat("rho")))
     else:
-        y = np.array(dataThalweg[f"y"])
-        x = np.array(dataThalweg[f"x"])
+        y = [np.array(dataThalweg["y"])]
+        x = [np.array(dataThalweg["x"])]
+        pMax = [tools.getMaxImpactPressureThalweg(dataThalweg, cfg["GENERAL"].getfloat("rho"))]
 
     # PLOT
     if onlyField:
         fig, ax = plt.subplots(figsize=(10, 8))
-        fig, ax = plotTools.makeFieldPlot(ax, fig, cfg, pathDict, x, y, dataThalweg)
+        fig, ax = plotTools.makeFieldPlot(ax, fig, cfg, pathDict, x, y, dataThalweg, pMax)
     else:
         fig, axs = plt.subplots(2, 1)
 
@@ -257,7 +260,7 @@ def plotThalweg2D(pathDict, cfg, dataThalweg, onlyField=False):
         fig.tight_layout(pad=3.0)
         fig.set_figwidth(8)
 
-        fig, axs[0] = plotTools.makeFieldPlot(axs[0], fig, cfg, pathDict, x, y, dataThalweg)
+        fig, axs[0] = plotTools.makeFieldPlot(axs[0], fig, cfg, pathDict, x, y, dataThalweg, pMax)
         axs[1] = plotTools.makeThalwegPlot(
             axs[1], dataThalweg, pathDict, colorPra=cfg["GENERAL"].get("colorPra")
         )
