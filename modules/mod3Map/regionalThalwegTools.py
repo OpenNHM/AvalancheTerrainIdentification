@@ -313,6 +313,58 @@ def getProfileInPath(pathOutput, profile):
     return profileInPath, indInPath
 
 
+def getMaxImpactPressureThalweg(dataThalweg, rho=200):
+    """
+    get the maximum impact pressure along a thalweg (computed from the maximum zdelta)
+
+    Parameters
+    ----------
+    dataThalweg : dict
+        thalweg data containing "zdelta" or "zDelta"
+    rho : float
+        density of the avalanche [kg/m³]
+
+    Returns
+    -------
+    float
+        maximum impact pressure [kPa] along the thalweg, np.nan if no zdelta is available
+    """
+    zDelta = dataThalweg.get("zdelta", dataThalweg.get("zDelta"))
+    if zDelta is None:
+        return np.nan
+    zDelta = np.asarray(zDelta, dtype=float)
+    if zDelta.size == 0 or np.all(np.isnan(zDelta)):
+        return np.nan
+    velocityMax = helper.zDelta2velocity(np.nanmax(zDelta))
+    pressureMax = helper.velocity2pressure(velocityMax, rho)
+    return pressureMax
+
+
+def getDestructiveSize(impressure, cfgSize):
+    """
+    get the destructive avalanche size (1 - 5) from the impact pressure, using the
+    size class boundaries impressureSize1Max ... impressureSize4Max (technical scheme,
+    same classes as in the statistic boxplots): [0, Size1Max) -> 1, ..., >= Size4Max -> 5
+
+    Parameters
+    ----------
+    impressure : float or array-like
+        impact pressure [kPa]
+    cfgSize : configparser SectionProxy
+        SIZECLASS section containing the size class boundaries
+
+    Returns
+    -------
+    np.ndarray
+        destructive size per value (float, np.nan where the pressure is not valid)
+    """
+    impressure = np.atleast_1d(np.asarray(impressure, dtype=float))
+    bounds = [cfgSize.getfloat(f"impressureSize{i}Max") for i in range(1, 5)]
+    size = (np.digitize(impressure, bounds) + 1).astype(float)
+    size[~np.isfinite(impressure) | (impressure < 0)] = np.nan
+    return size
+
+
 def saveExtPickle(profileExtended, inFileName):
     """
     save dictionary as pickle file, the filename is modified with an "extended"
