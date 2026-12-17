@@ -11,6 +11,7 @@ from matplotlib.cm import ScalarMappable
 import matplotlib.patheffects as pe
 from matplotlib.patches import Patch
 import geopandas as gpd
+import pandas as pd
 
 import modules.mod3Map.regionalThalwegTools as tools
 import modules.mod0Helper.helpFunctions as helper
@@ -128,7 +129,7 @@ def plotField(ax, fig, pathDict, variable):
             zorder=4,
             alpha=0.5,
         )
-        fig.colorbar(f, ax=ax, label=clabel[variable], shrink=0.8, aspect=30, pad=0.02)
+        fig.colorbar(f, ax=ax, label=clabel[variable], shrink=0.5, aspect=25, pad=0.02)
 
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
@@ -178,34 +179,30 @@ def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg, pMaxT
     centerOf = pathDict["titleVariables"]["centerOf"]
     colorPra = cfg["GENERAL"].get("colorPra")
 
-    colorBySize = cfg["FLAGS"].getboolean("colorThalwegByDestructiveSize", fallback=False)
+    colorByDestSize = cfg["FLAGS"].getboolean("colorThalwegByDestructiveSize", fallback=False)
     # transparency of the thalweg lines colored by destructive size
     alphaThalweg = 0.7
 
     ax = plotField(ax, fig, pathDict, variable)
+    # labels for the (shared) size class colorbar
+    sizeColorbarLabels = []
     # ax.scatter(xThalweg, yThalweg, c="r", s=0.3, zorder=5, label=f"thalweg {centerOf}")
     # ax.scatter(xThalweg[0], yThalweg[0], c="b", s=2.0, zorder=6, label="startcell")
     if pMaxThalweg is not None:
         pMaxThalweg = np.asarray(pMaxThalweg, dtype=float)
-    if colorBySize and pMaxThalweg is not None and np.any(np.isfinite(pMaxThalweg)):
+    if colorByDestSize and pMaxThalweg is not None and np.any(np.isfinite(pMaxThalweg)):
         # color each thalweg by its destructive size (derived from the max. impact pressure),
         # with the same size classes and colors as in the statistic boxplots;
         # thalwegs without a valid pressure are grey dashed
         cfgSize = cfg["SIZECLASS"]
-        sizeThalweg = tools.getDestructiveSize(pMaxThalweg, cfgSize)
+        sizeThalweg = tools.getSizeClass(pMaxThalweg, cfgSize, "impressure")
         colorsSize = ["#" + cfgSize[f"colorSize{i}"] for i in range(1, 6)]
         for x, y, size in zip(xThalweg, yThalweg, sizeThalweg):
             if np.isfinite(size):
                 ax.plot(x, y, "-", c=colorsSize[int(size) - 1], linewidth=1.5, alpha=alphaThalweg, zorder=5)
             else:
                 ax.plot(x, y, "--", c="darkgrey", linewidth=1.0, zorder=5)
-        cmapSize = ListedColormap(colorsSize)
-        normSize = BoundaryNorm(np.arange(0.5, 6.5), cmapSize.N)
-        sm = ScalarMappable(norm=normSize, cmap=cmapSize)
-        fig.colorbar(
-            sm, ax=ax, ticks=np.arange(1, 6), label="Thalweg destructive size",
-            shrink=0.8, aspect=30, pad=0.02,
-        )
+        sizeColorbarLabels.append("Thalweg: destructive size")
     else:
         for i, (x, y) in enumerate(zip(xThalweg, yThalweg)):
             # all thalwegs are only plotted when in cfg: relId is empty
@@ -214,8 +211,41 @@ def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg, pMaxT
         ax.legend()
 
     if thalwegPra:
-        ax = addReleaseAreaToPlot(ax, pathDict, colorPra=f"#{colorPra}", linewidth=0.7)
+        # color release area outlines by their size class (release area), if required
+        colorPraBySize = cfg["FLAGS"].getboolean("colorReleaseAreaBySize", fallback=False)
+        if colorPraBySize and getReleaseAreaFile(pathDict) != "":
+            cfgSizePra = cfg["SIZECLASS"]
+            sizeColorbarLabels.append("Release area: dimension size")
+        else:
+            cfgSizePra = None
+        ax = addReleaseAreaToPlot(ax, pathDict, colorPra=f"#{colorPra}", linewidth=0.7, cfgSize=cfgSizePra)
+
+    # one colorbar for the size classes (same classes 1 - 5 and colors for thalwegs and release areas)
+    if sizeColorbarLabels:
+        addSizeColorbar(fig, ax, cfg["SIZECLASS"], "\n".join(sizeColorbarLabels))
     return fig, ax
+
+
+def addSizeColorbar(fig, ax, cfgSize, label):
+    """
+    add a discrete colorbar for the size classes 1 - 5
+
+    Parameters
+    -----------
+    fig: matplotlib figure
+        figure the colorbar is added to
+    ax: matplotlib axis
+        axis the colorbar belongs to
+    cfgSize: configparser SectionProxy
+        SIZECLASS section containing the colors
+    label: str
+        label of the colorbar
+    """
+    colorsSize = ["#" + cfgSize[f"colorSize{i}"] for i in range(1, 6)]
+    cmapSize = ListedColormap(colorsSize)
+    normSize = BoundaryNorm(np.arange(0.5, 6.5), cmapSize.N)
+    sm = ScalarMappable(norm=normSize, cmap=cmapSize)
+    fig.colorbar(sm, ax=ax, ticks=np.arange(1, 6), label=label, shrink=0.5, aspect=25, pad=0.02)
 
 
 def makeThalwegPlot(ax, dataThalweg, pathDict, colorPra=""):
@@ -761,7 +791,70 @@ def addPolygonToPlot(fileToPolygon, ax, color="#6900D1", linewidth=1.0, label=""
     return ax
 
 
-def addReleaseAreaToPlot(ax, pathDict, colorPra, linewidth=1):
+def addReleaseAreaSizeToPlot(fileToPolygon, ax, cfgSize, linewidth=1.0):
+    """
+    add release area polygons to a plot, outlined with the color of their size class
+    (release area, classes relAreaSize1Max ... relAreaSize4Max and colors colorSize1 ...
+    colorSize5, same as in the statistic boxplots)
+
+    Parameters
+    --------------
+    fileToPolygon: pathlib Path
+        path to file
+    ax: plt.axis
+        axis in which polygons are plotted
+    cfgSize: configparser SectionProxy
+        SIZECLASS section containing the size class boundaries and colors
+    linewidth: float
+        linewidth of polygons
+
+    Returns
+    ----------
+    ax: plt.axis
+        axis with added polygons
+    """
+    polygons = gpd.read_file(fileToPolygon)
+    # TODO: use part of this function for deriving the release areas for the boxplot?
+    areaColumn = next((col for col in ("praAreaM", "area_m") if col in polygons.columns), None)
+    if areaColumn is not None:
+        area = pd.to_numeric(polygons[areaColumn], errors="coerce").to_numpy(dtype=float)
+    else:
+        log.info(f"No area attribute in {fileToPolygon}: release area is computed from the geometry.")
+        area = polygons.geometry.area.to_numpy(dtype=float)
+
+    sizePra = tools.getSizeClass(area, cfgSize, "relArea")
+    colorsSize = ["#" + cfgSize[f"colorSize{i}"] for i in range(1, 6)]
+    colorsPra = [colorsSize[int(size) - 1] if np.isfinite(size) else "darkgrey" for size in sizePra]
+    # only the outline is colored (as for the default release area plot); aspect=None keeps the map's aspect
+    polygons.plot(
+        ax=ax, facecolor="none", edgecolor=colorsPra, linewidth=linewidth, zorder=10, aspect=None
+    )
+
+    return ax
+
+
+def getReleaseAreaFile(pathDict):
+    """
+    get the release area polygon file (shp or geojson) in Inputs/RELJSON
+
+    Parameters
+    -------------------
+    pathDict: dict
+        contains paths to avalanche directory
+
+    Returns
+    ----------
+    filePath: pathlib Path or str
+        path to the release area file, "" if there is none
+    """
+    relDir = pathDict["avalancheDir"] / "Inputs" / "RELJSON"
+    filePath = tools.getRasterFile(relDir, variable="", ext="shp")
+    if filePath == "":
+        filePath = tools.getRasterFile(relDir, variable="", ext="geojson")
+    return filePath
+
+
+def addReleaseAreaToPlot(ax, pathDict, colorPra, linewidth=1, cfgSize=None):
     """
     if a release area in shp or geojson format is provided, add it to the plot
 
@@ -775,6 +868,9 @@ def addReleaseAreaToPlot(ax, pathDict, colorPra, linewidth=1):
         color of PRAs
     linewidth: float
         line width of PRAs
+    cfgSize: configparser SectionProxy, optional
+        SIZECLASS section; if given, the release areas are outlined with the color of their
+        size class (release area) instead of colorPra
 
     Returns
     ----------
@@ -782,11 +878,10 @@ def addReleaseAreaToPlot(ax, pathDict, colorPra, linewidth=1):
         axis with added release area
     """
 
-    relDir = pathDict["avalancheDir"] / "Inputs" / "RELJSON"
-    filePath = tools.getRasterFile(relDir, variable="", ext="shp")
-    if filePath == "":
-        filePath = tools.getRasterFile(relDir, variable="", ext="geojson")
-    if filePath != "":
+    filePath = getReleaseAreaFile(pathDict)
+    if filePath != "" and cfgSize is not None:
+        ax = addReleaseAreaSizeToPlot(filePath, ax, cfgSize, linewidth=linewidth)
+    elif filePath != "":
         ax = addPolygonToPlot(filePath, ax, color=colorPra, linewidth=linewidth, label="Release area")
     else:
         log.info("No polygon file for a release area is found.")

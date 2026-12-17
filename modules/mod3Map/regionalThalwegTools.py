@@ -340,28 +340,31 @@ def getMaxImpactPressureThalweg(dataThalweg, rho=200):
     return pressureMax
 
 
-def getDestructiveSize(impressure, cfgSize):
+def getSizeClass(values, cfgSize, varLabel):
     """
-    get the destructive avalanche size (1 - 5) from the impact pressure, using the
-    size class boundaries impressureSize1Max ... impressureSize4Max (technical scheme,
-    same classes as in the statistic boxplots): [0, Size1Max) -> 1, ..., >= Size4Max -> 5
+    get the avalanche size class (1 - 5) of values, using the size class boundaries
+    {varLabel}Size1Max ... {varLabel}Size4Max (technical scheme, same classes as in the
+    statistic boxplots): [0, Size1Max) -> 1, ..., >= Size4Max -> 5
 
     Parameters
     ----------
-    impressure : float or array-like
-        impact pressure [kPa]
+    values : float or array-like
+        values that are classified (e.g. impact pressure [kPa], release area [m²])
     cfgSize : configparser SectionProxy
         SIZECLASS section containing the size class boundaries
+    varLabel : str
+        prefix of the size class boundaries in cfgSize, e.g. "impressure" (destructive size)
+        or "relArea" (release area size)
 
     Returns
     -------
     np.ndarray
-        destructive size per value (float, np.nan where the pressure is not valid)
+        size class per value (float, np.nan where the value is not valid)
     """
-    impressure = np.atleast_1d(np.asarray(impressure, dtype=float))
-    bounds = [cfgSize.getfloat(f"impressureSize{i}Max") for i in range(1, 5)]
-    size = (np.digitize(impressure, bounds) + 1).astype(float)
-    size[~np.isfinite(impressure) | (impressure < 0)] = np.nan
+    values = np.atleast_1d(np.asarray(values, dtype=float))
+    bounds = [cfgSize.getfloat(f"{varLabel}Size{i}Max") for i in range(1, 5)]
+    size = (np.digitize(values, bounds) + 1).astype(float)
+    size[~np.isfinite(values) | (values < 0)] = np.nan
     return size
 
 
