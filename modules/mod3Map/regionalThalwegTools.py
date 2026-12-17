@@ -10,7 +10,7 @@ import rasterio
 import logging
 import os
 import pickle
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 import modules.mod0Helper.helpFunctions as helper
 import modules.mod0Helper.dataUtils as dataUtils
@@ -235,8 +235,8 @@ def getThalwegValuesFromRaster(rasterFile, x, y, interp="bilinear"):
 
     Parameters
     ----------
-    rasterFile : str
-        path to raster file
+    rasterFile : str, pathlib Path or dict
+        path to raster file or raster dict (as returned by rasterUtils.readRaster)
     x: np array
         x coordinates of thalweg
     y: np array
@@ -249,7 +249,10 @@ def getThalwegValuesFromRaster(rasterFile, x, y, interp="bilinear"):
     thalwegValues: np array
         values along thalweg read from raster
     """
-    rasterDict = rasterUtils.readRaster(rasterFile)
+    if isinstance(rasterFile, dict):
+        rasterDict = rasterFile
+    else:
+        rasterDict = rasterUtils.readRaster(rasterFile)
     header = rasterDict["header"]
     rasterValues = rasterDict["rasterData"]
     rasterValues = np.where(rasterValues > 0, rasterValues, 0)
@@ -264,6 +267,27 @@ def getThalwegValuesFromRaster(rasterFile, x, y, interp="bilinear"):
         interp=interp,
     )
     return thalwegValues
+
+
+def getFluxRasterFile(pathOutput):
+    """
+    get the raster file that defines the affected area of the simulation (flux, if not available: cellCounts)
+
+    Parameters
+    --------------
+    pathOutput: pathlib Path
+        path to Output folder
+
+    Returns
+    --------------
+    file: pathlib Path
+        path to the flux (or cellCounts) raster
+    """
+    try:
+        file = getRasterFile(pathOutput, variable="flux")
+    except FileNotFoundError:
+        file = getRasterFile(pathOutput, variable="cellCounts")
+    return file
 
 
 def getPathPolygons(pathToOutput):
@@ -356,13 +380,8 @@ def getProfileInPath(pathOutput, profile, relId=None, pathPolygons=None):
         inPath = pointsThalweg.covered_by(processPath.iloc[0]).to_numpy()
         source = "pathPolygon"
     else:
-        try:
-            file = getRasterFile(pathOutput, variable="flux")
-            log.info(f"As process path, the flux raster is used: {file}.")
-
-        except FileNotFoundError:
-            file = getRasterFile(pathOutput, variable="cellCounts")
-            log.info(f"As process path, the cellCounts raster is used: {file}.")
+        file = getFluxRasterFile(pathOutput)
+        log.info(f"As process path, the raster {file.name} is used.")
 
         # value of the nearest cell (nan outside the raster)
         inPath = getThalwegValuesFromRaster(file, x, y, interp="nearest") > 0
@@ -394,6 +413,154 @@ def getProfileInPath(pathOutput, profile, relId=None, pathPolygons=None):
     profileInPath["processPath"] = source
     indInPath = np.arange(iFirst, iLast + 1)
     return profileInPath, indInPath
+
+
+def getMaxImpactPressureThalweg(dataThalweg, rho=200):
+    """
+    get the maximum impact pressure along a thalweg (computed from the maximum zdelta)
+
+    Parameters
+    ----------
+    dataThalweg : dict
+        thalweg data containing "zdelta" or "zDelta"
+    rho : float
+        density of the avalanche [kg/m³]
+
+    Returns
+    -------
+    float
+        maximum impact pressure [kPa] along the thalweg, np.nan if no zdelta is available
+    """
+    zDelta = dataThalweg.get("zdelta", dataThalweg.get("zDelta"))
+    if zDelta is None:
+        return np.nan
+    zDelta = np.asarray(zDelta, dtype=float)
+    if zDelta.size == 0 or np.all(np.isnan(zDelta)):
+        return np.nan
+    velocityMax = helper.zDelta2velocity(np.nanmax(zDelta))
+    pressureMax = helper.velocity2pressure(velocityMax, rho)
+    return pressureMax
+
+
+def getSizeClass(values, cfgSize, varLabel):
+    """
+    get the avalanche size class (1 - 5) of values, using the size class boundaries
+    {varLabel}Size1Max ... {varLabel}Size4Max (technical scheme, same classes as in the
+    statistic boxplots): [0, Size1Max) -> 1, ..., >= Size4Max -> 5
+
+    Parameters
+    ----------
+    values : float or array-like
+        values that are classified (e.g. impact pressure [kPa], release area [m²])
+    cfgSize : configparser SectionProxy
+        SIZECLASS section containing the size class boundaries
+    varLabel : str
+        prefix of the size class boundaries in cfgSize, e.g. "impressure" (destructive size)
+        or "relArea" (release area size)
+
+    Returns
+    -------
+    np.ndarray
+        size class per value (float, np.nan where the value is not valid)
+    """
+    values = np.atleast_1d(np.asarray(values, dtype=float))
+    bounds = [cfgSize.getfloat(f"{varLabel}Size{i}Max") for i in range(1, 5)]
+    size = (np.digitize(values, bounds) + 1).astype(float)
+    size[~np.isfinite(values) | (values < 0)] = np.nan
+    return size
+
+
+def getRunoutLengthThalweg(pathOutput, dataExtended, relId=None, pathPolygons=None):
+    """
+    get the runout length of a thalweg: horizontal length of the extended thalweg within its process path
+    (same as travelLengthMax in the statistic boxplots, see getProfileInPath): the path polygon of the
+    release area, if not available the cells with flux > 0
+
+    Parameters
+    ----------
+    pathOutput : pathlib Path
+        path to Output folder of the simulation
+    dataExtended : dict or None
+        extended thalweg data (containing x, y, z)
+    relId : int or None
+        release area id of the thalweg
+    pathPolygons : geopandas GeoDataFrame or None
+        process path polygons (see getPathPolygons)
+
+    Returns
+    -------
+    float
+        runout length [m], np.nan if it can not be derived
+    """
+    if dataExtended is None or len(np.atleast_1d(dataExtended["x"])) == 0:
+        return np.nan
+    profileInPath, _ = getProfileInPath(pathOutput, dataExtended, relId, pathPolygons)
+    s = np.atleast_1d(profileInPath.get("s", []))
+    if len(s) == 0:
+        return np.nan
+    return float(s[-1])
+
+
+def loadExtendedThalweg(thalwegFile, data):
+    """
+    get the extended thalweg data that belongs to a thalweg data file
+
+    Parameters
+    ----------
+    thalwegFile : pathlib Path
+        thalweg data file (extended_thalwegData_* or thalwegData_*)
+    data : dict
+        data that is read from thalwegFile
+
+    Returns
+    -------
+    dict or None
+        extended thalweg data, None if there is no extended file
+    """
+    if thalwegFile.name.startswith("extended_"):
+        return data
+    extendedFile = thalwegFile.parent / f"extended_{thalwegFile.name}"
+    if not extendedFile.is_file():
+        log.warning(f"No extended thalweg data {extendedFile.name}: runout size is not derived for this thalweg.")
+        return None
+    return np.load(extendedFile, allow_pickle="TRUE")
+
+
+def getRelAreaThalweg(dataThalweg, relId, relAreaInfo):
+    """
+    get the release area [m²] of a thalweg: looked up with the release area id, or
+    (if no id is available) read from the release area raster / polygons at the start of the (averaged) thalweg
+
+    Parameters
+    ----------
+    dataThalweg : dict
+        thalweg data (averaged or extended)
+    relId : int or None
+        release area id of the thalweg
+    relAreaInfo : dict
+        release areas (see getRelAreaInfo)
+
+    Returns
+    -------
+    float
+        release area [m²], np.nan if it can not be derived
+    """
+    if relId is not None and relId in relAreaInfo["perId"]:
+        return relAreaInfo["perId"][relId]
+    x = np.atleast_1d(dataThalweg["x"])
+    y = np.atleast_1d(dataThalweg["y"])
+    if len(x) == 0:
+        return np.nan
+    indStart = dataThalweg.get("indStartMassAverage", 0)
+    xStart = x[indStart: indStart + 1]
+    yStart = y[indStart: indStart + 1]
+    if relAreaInfo["raster"] is not None:
+        area = getThalwegValuesFromRaster(relAreaInfo["raster"], xStart, yStart, interp="nearest")[0]
+    else:
+        polygons = relAreaInfo["polygons"]
+        inPolygon = polygons.geometry.contains(Point(xStart[0], yStart[0])).to_numpy()
+        area = polygons["relArea"].to_numpy()[inPolygon][0] if inPolygon.any() else np.nan
+    return area if area > 0 else np.nan
 
 
 def saveExtPickle(profileExtended, inFileName):
@@ -755,9 +922,164 @@ def maxParameterOfAllThalwegs(path, variableList, centerOf):
     return variableValues
 
 
+def getInputsDir(pathToOutput):
+    """
+    get the Inputs directory of an avalanche project
+
+    Parameters
+    ----------
+    pathToOutput : str or pathlib.Path
+        Path to the Outputs directory (or a subdirectory within it) of an
+        avalanche project.
+
+    Returns
+    -------
+    pathlib.Path
+        path to the Inputs directory
+    """
+    parts = pathlib.Path(pathToOutput).parts
+    idx = parts.index("Outputs")
+    return pathlib.Path(*parts[:idx]) / "Inputs"
+
+
+def getReleaseAreaFile(pathToInputs):
+    """
+    get the release area polygon file (shp or geojson) in Inputs/RELJSON
+
+    Parameters
+    -------------------
+    pathToInputs: pathlib Path
+        path to the Inputs directory
+
+    Returns
+    ----------
+    filePath: pathlib Path or str
+        path to the release area file, "" if there is none
+    """
+    relDir = pathlib.Path(pathToInputs) / "RELJSON"
+    filePath = getRasterFile(relDir, variable="", ext="shp")
+    if filePath == "":
+        filePath = getRasterFile(relDir, variable="", ext="geojson")
+    return filePath
+
+
+def readRelAreaRasters(pathToInputs):
+    """
+    Read the release-area id raster (Inputs/RELID) and the release-area raster (Inputs/RELArea).
+
+    Parameters
+    ----------
+    pathToInputs : pathlib.Path
+        path to the Inputs directory
+
+    Returns
+    -------
+    relIdDict: dict
+        release area id raster dict (rasterUtils.readRaster)
+    relAreaDict: dict
+        release area raster dict (rasterUtils.readRaster)
+    """
+    relIdPath = getRasterFile(pathToInputs / "RELID")
+    relAreaPath = getRasterFile(pathToInputs / "RELArea")
+
+    relIdDict = rasterUtils.readRaster(relIdPath)
+    relAreaDict = rasterUtils.readRaster(relAreaPath)
+    return relIdDict, relAreaDict
+
+
+def readRelAreaPolygons(pathToInputs):
+    """
+    Read the release-area polygons (Inputs/RELJSON) and their area: from the attribute praAreaM or area_m,
+    if not available computed from the geometry (column "relArea" is added)
+
+    Parameters
+    ----------
+    pathToInputs : pathlib.Path
+        path to the Inputs directory
+
+    Returns
+    -------
+    polygons: geopandas GeoDataFrame
+        release area polygons with the area [m²] in column "relArea"
+    """
+    filePath = getReleaseAreaFile(pathToInputs)
+    if filePath == "":
+        message = f"No release area polygon file (shp or geojson) found in {pathToInputs / 'RELJSON'}."
+        raise FileNotFoundError(message)
+    polygons = gpd.read_file(filePath)
+    areaColumn = next((col for col in ("praAreaM", "area_m") if col in polygons.columns), None)
+    if areaColumn is not None:
+        polygons["relArea"] = pd.to_numeric(polygons[areaColumn], errors="coerce").to_numpy(dtype=float)
+    else:
+        log.info(f"No area attribute in {filePath}: the release area is computed from the geometry.")
+        polygons["relArea"] = polygons.geometry.area.to_numpy(dtype=float)
+    return polygons
+
+
+def getRelAreaInfo(pathToOutput):
+    """
+    read the areas of the release areas: from the rasters Inputs/RELID and Inputs/RELArea,
+    if they are not available from the polygons in Inputs/RELJSON (id: praID)
+
+    Parameters
+    ----------
+    pathToOutput : str or pathlib.Path
+        Path to the Outputs directory (or a subdirectory within it) of an
+        avalanche project.
+
+    Returns
+    -------
+    relAreaInfo: dict
+        perId: release area [m²] per release area id
+        raster: release area raster dict (None if the polygons are used)
+        polygons: release area polygons with column "relArea" (None if the rasters are used)
+    """
+    pathToInputs = getInputsDir(pathToOutput)
+    try:
+        relIdDict, relAreaDict = readRelAreaRasters(pathToInputs)
+        return {"perId": getRelAreaPerId(relIdDict, relAreaDict), "raster": relAreaDict, "polygons": None}
+    except FileNotFoundError:
+        log.info("No release area rasters in Inputs/RELID and Inputs/RELArea: release areas are read from "
+                 "Inputs/RELJSON.")
+
+    polygons = readRelAreaPolygons(pathToInputs)
+    perId = {}
+    if "praID" in polygons.columns:
+        relIds = pd.to_numeric(polygons["praID"], errors="coerce").to_numpy(dtype=float)
+        perId = {int(relId): area for relId, area in zip(relIds, polygons["relArea"]) if np.isfinite(relId)}
+    else:
+        log.info("No praID attribute in the release area polygons: release areas are located at the thalweg start.")
+    return {"perId": perId, "raster": None, "polygons": polygons}
+
+
+def getRelAreaPerId(relIdDict, relAreaDict):
+    """
+    get the area of each release area
+
+    Parameters
+    ----------
+    relIdDict: dict
+        release area id raster dict (rasterUtils.readRaster)
+    relAreaDict: dict
+        release area raster dict (rasterUtils.readRaster)
+
+    Returns
+    -------
+    relAreaPerId: dict
+        release area [m²] per release area id (sorted by id)
+    """
+    relIdRaster = relIdDict["rasterData"]
+    relAreaRaster = relAreaDict["rasterData"]
+
+    relIds, idx = np.unique(relIdRaster[relIdRaster > 0], return_index=True)
+    relAreas = relAreaRaster[relIdRaster > 0][idx]
+    return dict(zip(np.rint(relIds).astype(np.int64).tolist(), relAreas.tolist()))
+
+
 def getRelAreas(pathToOutput):
     """
-    Read the release-area raster and return an array of all areas of release areas.
+    Read the release-area raster (if not available: the release-area polygons) and return an array
+    of all areas of release areas.
 
     Parameters
     ----------
@@ -770,23 +1092,11 @@ def getRelAreas(pathToOutput):
     relAreas: numpy.ndarray
         One-dimensional array containing the area of each release area.
     """
-    pathToOutput = pathlib.Path(pathToOutput)
-
-    parts = pathToOutput.parts
-    idx = parts.index("Outputs")
-    pathToInputs = pathlib.Path(*parts[:idx]) / "Inputs"
-
-    relIdPath = getRasterFile(pathToInputs / "RELID")
-    relAreaPath = getRasterFile(pathToInputs / "RELArea")
-
-    relIdDict = rasterUtils.readRaster(relIdPath)
-    relAreaDict = rasterUtils.readRaster(relAreaPath)
-
-    relIdRaster = relIdDict["rasterData"]
-    relAreaRaster = relAreaDict["rasterData"]
-
-    relIds, idx = np.unique(relIdRaster[relIdRaster > 0], return_index=True)
-    relAreas = relAreaRaster[relIdRaster > 0][idx]
+    relAreaInfo = getRelAreaInfo(pathToOutput)
+    if relAreaInfo["raster"] is not None:
+        relAreas = np.array(list(relAreaInfo["perId"].values()))
+    else:
+        relAreas = relAreaInfo["polygons"]["relArea"].to_numpy(dtype=float)
 
     return relAreas
 

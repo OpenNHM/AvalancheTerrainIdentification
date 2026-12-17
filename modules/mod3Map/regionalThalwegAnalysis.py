@@ -250,34 +250,63 @@ def plotThalweg2D(pathDict, cfg, dataThalweg, onlyField=False):
     variable = cfg["GENERAL"].get("plotVariable")
     thalwegPra = cfg["GENERAL"].getboolean("thalwegPra")
     size = cfg["GENERAL"].get("avalancheSize")
+    rho = cfg["GENERAL"].getfloat("rho")
     savePath = pathDict["savePath"]
+    pathToOutput = pathDict["pathToOutput"]
     centerOf = pathDict["titleVariables"]["centerOf"]
 
+    # read the rasters needed for the size classes of the release areas and runouts (once for all thalwegs)
+    relAreaInfo = None
+    if cfg["FLAGS"].getboolean("colorReleaseAreaBySize", fallback=False):
+        try:
+            # rasters Inputs/RELID and Inputs/RELArea, if not available polygons in Inputs/RELJSON
+            relAreaInfo = tools.getRelAreaInfo(pathToOutput)
+        except FileNotFoundError as e:
+            log.warning(f"{e} The release areas are not colored by their size.")
+    colorRunoutBySize = cfg["FLAGS"].getboolean("colorRunoutBySize", fallback=False)
+    # process path of each thalweg for the runout length: path polygon of its release area
+    pathPolygons = tools.getPathPolygons(pathToOutput) if colorRunoutBySize else None
+
     if thalwegPra:
-        folder = pathlib.Path(pathDict["pathToOutput"] / "thalwegData")
+        folder = pathlib.Path(pathToOutput / "thalwegData")
         # choose if we represent the thalweg that is averaged or extended
         if cfg["GENERAL"].getboolean("2DExtendedThalwegs"):
             files = list(folder.glob(f"extended_thalwegData_{centerOf}*"))
         else:
             files = list(folder.glob(f"thalwegData_{centerOf}*"))
-        x = []
-        y = []
-
-        for thalwegFile in files:
-            data = np.load(thalwegFile, allow_pickle="TRUE")
-            newX = np.array(data["x"])
-            newY = np.array(data["y"])
-
-            y.append(newY)
-            x.append(newX)
+        # (thalweg data, release area id, thalweg file)
+        thalwegs = (
+            (np.load(f, allow_pickle="TRUE"), tools.getRelIdFromThalwegFile(f.name), f) for f in files
+        )
     else:
-        y = np.array(dataThalweg[f"y"])
-        x = np.array(dataThalweg[f"x"])
+        relId = pathDict["titleVariables"]["relId"]
+        relId = int(relId) if str(relId) != "" else None
+        thalwegs = [(dataThalweg, relId, None)]
+
+    x = []
+    y = []
+    pMax = []
+    relArea = [] if relAreaInfo is not None else None
+    runoutLength = [] if colorRunoutBySize else None
+    for data, relId, thalwegFile in thalwegs:
+        x.append(np.array(data["x"]))
+        y.append(np.array(data["y"]))
+        pMax.append(tools.getMaxImpactPressureThalweg(data, rho))
+        if relArea is not None:
+            relArea.append(tools.getRelAreaThalweg(data, relId, relAreaInfo))
+        if runoutLength is not None:
+            # runout length is derived from the extended thalweg (as in the statistic boxplots)
+            dataExtended = data if thalwegFile is None else tools.loadExtendedThalweg(thalwegFile, data)
+            runoutLength.append(
+                tools.getRunoutLengthThalweg(pathToOutput, dataExtended, relId, pathPolygons)
+            )
 
     # PLOT
     if onlyField:
         fig, ax = plt.subplots(figsize=(10, 8))
-        fig, ax = plotTools.makeFieldPlot(ax, fig, cfg, pathDict, x, y, dataThalweg)
+        fig, ax = plotTools.makeFieldPlot(
+            ax, fig, cfg, pathDict, x, y, dataThalweg, pMax, relArea, runoutLength
+        )
     else:
         fig, axs = plt.subplots(2, 1)
 
@@ -285,7 +314,9 @@ def plotThalweg2D(pathDict, cfg, dataThalweg, onlyField=False):
         fig.tight_layout(pad=3.0)
         fig.set_figwidth(8)
 
-        fig, axs[0] = plotTools.makeFieldPlot(axs[0], fig, cfg, pathDict, x, y, dataThalweg)
+        fig, axs[0] = plotTools.makeFieldPlot(
+            axs[0], fig, cfg, pathDict, x, y, dataThalweg, pMax, relArea, runoutLength
+        )
         axs[1] = plotTools.makeThalwegPlot(
             axs[1], dataThalweg, pathDict, colorPra=cfg["GENERAL"].get("colorPra")
         )
@@ -342,7 +373,7 @@ def plotDFAThalwegAltitude(pathDict, dataThalweg):
     dataThalweg["indStartOfRunout"] = 0
     dataThalweg["startOfRunoutAreaAngle"] = False
 
-    velocityThalweg = tools.zDelta2velocity(dataThalweg["zdelta"])
+    velocityThalweg = helper.zDelta2velocity(dataThalweg["zdelta"])
 
     file = tools.getRasterFile(pathDict["pathToOutput"], variable="flux")
     flux = tools.getThalwegValuesFromRaster(file, dataThalweg["x"], dataThalweg["y"])
