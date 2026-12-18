@@ -169,7 +169,7 @@ The coordinate reference system is taken from the DEM. The GeoPackage contains f
 | `thalwegLines`          | one line per averaged thalweg   | thalweg ID (`centerOf`, `relId` or `startRow`/`startCol`), `nVertices`, `length2D`, values that exist once per thalweg (e.g. `alpha`, `exponent`, `numberGen`) |
 | `thalwegPoints`         | one point per averaged vertex   | thalweg ID, `vertex` index, values per vertex (e.g. `s`, `z`, `zDelta`, `travelLength`)            |
 | `extendedThalwegLines`  | one line per extended thalweg   | as `thalwegLines`, plus the values of the extension (e.g. `indStartMassAverage`, `indEndMassAverage`) |
-| `extendedThalwegPoints` | one point per extended vertex   | thalweg ID, `vertex` index, `x`, `y`, `z`, `s`, `zdelta` of the extended thalweg                  |
+| `extendedThalwegPoints` | one point per extended vertex   | thalweg ID, `vertex` index, `x`, `y`, `z`, `s`, `zdelta`, `velocity` of the extended thalweg      |
 
 Vertices without valid coordinates are skipped. As column names in a GeoPackage are case-insensitive, of two
 values whose names only differ in upper/lower case (e.g. `zDelta` and `zdelta`) only the first one is exported.
@@ -207,7 +207,8 @@ All plots and the GeoPackage are saved to `Outputs/regionalThalwegPlot`:
 ```
 
 The extended thalweg profiles (`extended_thalwegData_*.pickle`) are saved alongside the original pickle files in
-`thalwegData/`.
+`thalwegData/`. Besides the values of the averaged thalweg, they contain per point of the extended thalweg `x`, `y`,
+`z`, `s`, `zdelta` and `velocity` (computed from `zdelta`: `velocity = sqrt(2 g zdelta)` in m/s).
 
 ---
 

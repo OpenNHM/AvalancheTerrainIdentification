@@ -324,7 +324,7 @@ def getProfileInPath(pathOutput, profile, relId=None, pathPolygons=None):
     pathOutput: pathlib Path
         path to Output folder
     profile: dict
-        contains profile parameters (at least x and y, values per point: z, s, zdelta)
+        contains profile parameters (at least x and y, values per point: z, s, zdelta, velocity)
     relId: int or None
         release area id of the thalweg
     pathPolygons: geopandas GeoDataFrame or None
@@ -378,7 +378,9 @@ def getProfileInPath(pathOutput, profile, relId=None, pathPolygons=None):
         iLast += 1
 
     pointKeys = [
-        key for key in ["x", "y", "z", "s", "zdelta"] if key in profile and np.size(profile[key]) == nPoints
+        key
+        for key in ["x", "y", "z", "s", "zdelta", "velocity"]
+        if key in profile and np.size(profile[key]) == nPoints
     ]
     clipped = {key: np.asarray(profile[key], dtype=float)[iFirst : iLast + 1] for key in pointKeys}
     clipped["s"] = np.append([0], gT.computeLengthOfLine2D(clipped["x"], clipped["y"]))
@@ -569,7 +571,7 @@ def exportThalwegsToGeopackage(fileDict, crs, outFile):
         - thalwegLines, thalwegPoints: the averaged thalwegs (as saved by com4FlowPy)
         - extendedThalwegLines, extendedThalwegPoints: the extended and resampled thalwegs
     The line layers contain one line per thalweg with the values that exist once per thalweg (e.g. alpha),
-    the point layers one point per thalweg vertex with the values per vertex (e.g. s, z, zdelta).
+    the point layers one point per thalweg vertex with the values per vertex (e.g. s, z, zdelta, velocity).
 
     An existing GeoPackage is replaced.
 
@@ -596,7 +598,7 @@ def exportThalwegsToGeopackage(fileDict, crs, outFile):
     # layer name: (key of the thalweg data in fileDict, keys exported per vertex (None: all))
     layerData = {
         "thalweg": ("thalwegDataAveraged", None),
-        "extendedThalweg": ("thalwegData", ["x", "y", "z", "s", "zdelta"]),
+        "extendedThalweg": ("thalwegData", ["x", "y", "z", "s", "zdelta", "velocity"]),
     }
     frames = {f"{layer}{geomType}": [] for layer in layerData for geomType in ["Lines", "Points"]}
     for thalwegDict in fileDict.values():

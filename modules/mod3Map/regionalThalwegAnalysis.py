@@ -156,6 +156,9 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
                     zDeltaRasterFile, profileExtended["x"], profileExtended["y"]
                 )
 
+            # velocity along the extended thalweg (from zdelta)
+            profileExtended["velocity"] = helper.zDelta2velocity(profileExtended["zdelta"])
+
             if clipToPath:
                 relIdClip = tools.getRelIdFromThalwegFile(thalwegDataFile.name)
                 profileExtended, _ = tools.getProfileInPath(pathToOutput, profileExtended, relIdClip, pathPolygons)
@@ -183,6 +186,9 @@ def regionalThalweg2DPlotMain(avalanchedir, cfg, simhash="", studyAreaName=None)
             profileExtended["zdelta"] = tools.getThalwegValuesFromRaster(
                 zDeltaRasterFile, profileExtended["x"], profileExtended["y"]
             )
+
+        # velocity along the extended thalweg (from zdelta)
+        profileExtended["velocity"] = helper.zDelta2velocity(profileExtended["zdelta"])
 
         if clipToPath:
             relIdClip = int(relId) if str(relId) != "" else None
