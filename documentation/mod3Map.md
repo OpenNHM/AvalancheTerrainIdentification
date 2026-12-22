@@ -135,6 +135,7 @@ The process path of a thalweg is
 | `plotStatisticBoxplot`     | `plotBoxplot`                        | Boxplot/violin plot of a chosen statistic (`statisticVariable`) across all thalwegs, with avalanche-size-class background shading.                                                                                                                                         |
 | `plotStatisticScatterPlot` | `plotScatterInputEffective`          | Scatter plot comparing the input (model parameter) vs. effective (simulated) maximum velocity across all thalwegs.                                                                                                                                                         |
 
+
 These are example plots:
 ![ThalwegLocation.png](../data/mod01Plots/ThalwegLocation.png)
 

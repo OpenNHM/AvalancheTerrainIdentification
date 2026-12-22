@@ -6,7 +6,9 @@ import numpy as np
 import logging
 from cmcrameri import cm as cmapCrameri
 import matplotlib.pyplot as plt
-from matplotlib.colors import BoundaryNorm
+from matplotlib.colors import BoundaryNorm, ListedColormap, LinearSegmentedColormap, Normalize, to_rgb
+from matplotlib.cm import ScalarMappable
+from matplotlib.ticker import MaxNLocator
 import matplotlib.patheffects as pe
 from matplotlib.patches import Patch
 import geopandas as gpd
@@ -21,7 +23,7 @@ import avaframe.out3Plot.plotUtils as pU
 log = logging.getLogger("avaframe.modules.regionalThalwegPlotTools")
 
 
-def plotField(ax, fig, pathDict, variable):
+def plotField(ax, fig, pathDict, variable, cfgGeneral=None):
     """plots hillshade of the DEM and the output raster of the simulation zoomed in to the simulation extent
 
     Parameters:
@@ -34,12 +36,21 @@ def plotField(ax, fig, pathDict, variable):
         contains simulation paths
     variable: str
         output variable that is plotted (of whole simulation)
+    cfgGeneral: configparser SectionProxy, optional
+        GENERAL section with the colors an transparency values for plotting
 
     Returns:
     -----------
     ax: matplotlib axis
         axis containing hillshade and output raster of simulation
     """
+    cfgGeneral = cfgGeneral if cfgGeneral is not None else {}
+    colorAffectedArea = "#" + cfgGeneral.get("colorAffectedArea", "1F5FBF")
+    colorRelIdCount = "#" + cfgGeneral.get("colorRelIdCount", "08306B")
+    alphaRelIdCount = (
+        float(cfgGeneral.get("alphaRelIdCountMin", 0.2)),
+        float(cfgGeneral.get("alphaRelIdCountMax", 1.0)),
+    )
     demDict = gI.readDEM(pathDict["avalancheDir"])
     dem = demDict["rasterData"]
     header = demDict["header"]
@@ -49,8 +60,16 @@ def plotField(ax, fig, pathDict, variable):
         "fpTravelAngle": "Max. travel angle [°]",
         "travelLength": "Max. travel length [m]",
         "velocityMax": "Max. velocity [m/s]",
+        "relIdCount": "Number of overlapping paths",
         "": "",
     }
+    if variable == "relIdCount":
+        # number of release areas reaching each cell; if not available: plot the affected area
+        try:
+            tools.getRasterFile(pathDict["pathToOutput"], variable="relIdCount")
+        except FileNotFoundError:
+            log.warning("No relIdCount raster found: the affected area is plotted instead.")
+            variable = "affectedArea"
     if variable == "velocityMax":
         variableOut = "zdelta"
     else:
@@ -59,11 +78,18 @@ def plotField(ax, fig, pathDict, variable):
         raster = np.zeros_like(dem)
         raster[:] = np.nan
     else:
-        file = tools.getRasterFile(pathDict["pathToOutput"], variable=variableOut)
+        if variable in ["affectedArea", "pathPolygons"]:
+            # affected area: all cells that are reached by the simulation
+            # (pathPolygons: only used for the plot extent, the polygons are added in makeFieldPlot)
+            file = tools.getFluxRasterFile(pathDict["pathToOutput"])
+        else:
+            file = tools.getRasterFile(pathDict["pathToOutput"], variable=variableOut)
         rasterDict = rasterUtils.readRaster(file)
         raster = rasterDict["rasterData"]
     if variable == "velocityMax":
         raster = helper.zDelta2velocity(raster)
+    elif variable in ["affectedArea", "pathPolygons"]:
+        raster = np.where(raster > 0, 1.0, 0.0)
 
     # rasterPraDict = rasterUtils.readRaster(praPath)
     # rasterPra = rasterPraDict["rasterData"]
@@ -109,14 +135,50 @@ def plotField(ax, fig, pathDict, variable):
     ax.clabel(CS, CS.levels[::2], inline=True, fontsize=9)
     # dataOneColor = np.where(dataConstrained > 0.0, np.amax(data)*0.25, np.nan)
     colorsS = ["#FFCEF4", "#FFA7A8", "#C19A1B", "#578B21", "#007054", "#004960", "#201158"]
-    cmapS = cmapCrameri.batlow.reversed()
-    levels = 7
-    bounds = np.round(
-        np.linspace(np.nanmin(dataConstrained), np.nanmax(dataConstrained), levels + 1)
-    )  # Define boundaries
-    norm = BoundaryNorm(bounds, ncolors=cmapS.N, clip=True)  # Create a norm based on the boundaries
-
-    if variable != "":
+    if variable == "affectedArea":
+        # affected area in one color (no colorbar, but a legend entry)
+        ax.imshow(
+            dataConstrained,
+            cmap=ListedColormap([colorAffectedArea]),
+            extent=extentCellCorners,
+            origin="lower",
+            aspect="equal",
+            zorder=4,
+            alpha=0.5,
+        )
+        ax.fill([], [], color=colorAffectedArea, alpha=0.5, label="Affected area")
+    elif variable == "pathPolygons":
+        # no raster: the path polygons are added in makeFieldPlot (addRelIdPolygonsToPlot)
+        pass
+    elif variable == "relIdCount":
+        # one color, only the transparency varies (continuously): transparent for low counts, opaque for high counts
+        rgb = to_rgb(colorRelIdCount)
+        cmapS = LinearSegmentedColormap.from_list(
+            "relIdCountAlpha", [(*rgb, alphaRelIdCount[0]), (*rgb, alphaRelIdCount[1])]
+        )
+        countMin = int(np.nanmin(dataConstrained))
+        countMax = int(np.nanmax(dataConstrained))
+        norm = Normalize(vmin=countMin, vmax=max(countMax, countMin + 1), clip=True)
+        f = ax.imshow(
+            dataConstrained,
+            cmap=cmapS,
+            norm=norm,
+            extent=extentCellCorners,
+            origin="lower",
+            aspect="equal",
+            zorder=4,
+        )
+        cbar = fig.colorbar(f, ax=ax, label=clabel[variable], shrink=0.5, aspect=25, pad=0.02)
+        # integer ticks (counts)
+        cbar.locator = MaxNLocator(integer=True)
+        cbar.update_ticks()
+    elif variable != "":
+        cmapS = cmapCrameri.batlow.reversed()
+        levels = 7
+        bounds = np.round(
+            np.linspace(np.nanmin(dataConstrained), np.nanmax(dataConstrained), levels + 1)
+        )  # Define boundaries
+        norm = BoundaryNorm(bounds, ncolors=cmapS.N, clip=True)  # Create a norm based on the boundaries
         f = ax.imshow(
             dataConstrained,
             cmap=cmapS,
@@ -127,7 +189,7 @@ def plotField(ax, fig, pathDict, variable):
             zorder=4,
             alpha=0.5,
         )
-        fig.colorbar(f, ax=ax, label=clabel[variable], shrink=0.8, aspect=30, pad=0.02)
+        fig.colorbar(f, ax=ax, label=clabel[variable], shrink=0.5, aspect=25, pad=0.02)
 
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
@@ -142,7 +204,10 @@ def plotField(ax, fig, pathDict, variable):
     return ax
 
 
-def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg):
+def makeFieldPlot(
+    ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg, pMaxThalweg=None, relAreaThalweg=None,
+    runoutLengthThalweg=None
+):
     """make a raster plot for FlowPy output
 
     Parameters
@@ -161,6 +226,12 @@ def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg):
         y coordinates of all thalwegs
     dataThalweg: dict
         profile of thalweg that is highlighted here
+    pMaxThalweg: list, optional
+        maximum impact pressure [kPa] of each thalweg (same order as xThalweg)
+    relAreaThalweg: list, optional
+        release area [m²] of each thalweg (same order as xThalweg)
+    runoutLengthThalweg: list, optional
+        runout length [m] of each thalweg (same order as xThalweg)
 
     Returns
     -----------
@@ -175,18 +246,155 @@ def makeFieldPlot(ax, fig, cfg, pathDict, xThalweg, yThalweg, dataThalweg):
     centerOf = pathDict["titleVariables"]["centerOf"]
     colorPra = cfg["GENERAL"].get("colorPra")
 
-    ax = plotField(ax, fig, pathDict, variable)
+    cfgFlags = cfg["FLAGS"]
+    cfgSize = cfg["SIZECLASS"]
+    colorByDestSize = cfgFlags.getboolean("colorThalwegByDestructiveSize", fallback=False)
+    colorPraBySize = cfgFlags.getboolean("colorReleaseAreaBySize", fallback=False)
+    colorRunoutBySize = cfgFlags.getboolean("colorRunoutBySize", fallback=False)
+    # transparency of the thalweg lines colored by destructive size
+    alphaThalweg = 0.7
+
+    if variable == "pathPolygons" and tools.getPathPolygons(pathDict["pathToOutput"]) is None:
+        log.warning("No relIdPolygon output (*_pathPolygons.geojson) found: the affected area is plotted instead.")
+        variable = "affectedArea"
+    ax = plotField(ax, fig, pathDict, variable, cfg["GENERAL"])
+    # labels for the (shared) size class colorbar
+    sizeColorbarLabels = []
     # ax.scatter(xThalweg, yThalweg, c="r", s=0.3, zorder=5, label=f"thalweg {centerOf}")
     # ax.scatter(xThalweg[0], yThalweg[0], c="b", s=2.0, zorder=6, label="startcell")
-    for i, (x, y) in enumerate(zip(xThalweg, yThalweg)):
-        # all thalwegs are only plotted when in cfg: relId is empty
-        ax.plot(x, y, "-", c="k", linewidth=1, zorder=5, label=f"Thalweg" if i == 0 else None)
-    ax.plot(dataThalweg["x"], dataThalweg["y"], "-", c=colorThalweg, zorder=6)
-    ax.legend()
+    if pMaxThalweg is not None:
+        pMaxThalweg = np.asarray(pMaxThalweg, dtype=float)
+    if colorByDestSize and pMaxThalweg is not None and np.any(np.isfinite(pMaxThalweg)):
+        # color each thalweg by its destructive size (derived from the max. impact pressure),
+        # with the same size classes and colors as in the statistic boxplots;
+        # thalwegs without a valid pressure are grey dashed
+        sizeThalweg = tools.getSizeClass(pMaxThalweg, cfgSize, "impressure")
+        colorsSize = getSizeColors(cfgSize)
+        for x, y, size in zip(xThalweg, yThalweg, sizeThalweg):
+            if np.isfinite(size):
+                ax.plot(x, y, "-", c=colorsSize[int(size) - 1], linewidth=1.5, alpha=alphaThalweg, zorder=5)
+            else:
+                ax.plot(x, y, "--", c="darkgrey", linewidth=1.0, zorder=5)
+        sizeColorbarLabels.append("Thalweg: destructive size")
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend()
+    else:
+        for i, (x, y) in enumerate(zip(xThalweg, yThalweg)):
+            # all thalwegs are only plotted when in cfg: relId is empty
+            ax.plot(x, y, "-", c="k", linewidth=1, zorder=5, label=f"Thalweg" if i == 0 else None)
+        ax.plot(dataThalweg["x"], dataThalweg["y"], "-", c=colorThalweg, zorder=6)
+        ax.legend()
+
+    if variable == "pathPolygons":
+        # if only one thalweg is shown (thalwegPra = False), only the polygon of its release area
+        relId = pathDict["titleVariables"].get("relId", "")
+        relId = int(relId) if (not thalwegPra and str(relId) != "") else None
+        ax = addRelIdPolygonsToPlot(ax, pathDict, cfg["GENERAL"], relId=relId)
 
     if thalwegPra:
         ax = addReleaseAreaToPlot(ax, pathDict, colorPra=f"#{colorPra}", linewidth=0.7)
+
+    # square at the start of each thalweg: dimension size (release area)
+    if colorPraBySize and relAreaThalweg is not None:
+        if addSizeMarkers(ax, cfgSize, xThalweg, yThalweg, relAreaThalweg, "relArea", atStart=True, marker="s"):
+            sizeColorbarLabels.append("■ Release area: dimension size")
+    # dot at the end of each thalweg: runout size (runout length)
+    if colorRunoutBySize and runoutLengthThalweg is not None:
+        if addSizeMarkers(
+            ax, cfgSize, xThalweg, yThalweg, runoutLengthThalweg, "travelLength", atStart=False, marker="o"
+        ):
+            sizeColorbarLabels.append("● Runout: runout size")
+
+    # one colorbar for the size classes (same classes 1 - 5 and colors for thalwegs, release areas and runouts)
+    if sizeColorbarLabels:
+        addSizeColorbar(fig, ax, cfgSize, "\n".join(sizeColorbarLabels))
     return fig, ax
+
+
+def getSizeColors(cfgSize):
+    """
+    get the colors of the size classes 1 - 5
+
+    Parameters
+    -----------
+    cfgSize: configparser SectionProxy
+        SIZECLASS section containing the colors colorSize1 ... colorSize5
+
+    Returns
+    -----------
+    list
+        colors (hex strings) of the size classes 1 - 5
+    """
+    return ["#" + cfgSize[f"colorSize{i}"] for i in range(1, 6)]
+
+
+def addSizeMarkers(ax, cfgSize, xThalweg, yThalweg, values, varLabel, atStart=True, marker="s", markerSize=20):
+    """
+    add a marker at the start or end of each thalweg, colored by the size class of a value per thalweg
+    (same size classes and colors as in the statistic boxplots); markers without a valid size are grey
+
+    Parameters
+    -----------
+    ax: matplotlib axis
+        axis the markers are added to
+    cfgSize: configparser SectionProxy
+        SIZECLASS section containing the size class boundaries and colors
+    xThalweg, yThalweg: list of numpy arrays
+        x and y coordinates of all thalwegs
+    values: list
+        value per thalweg that is classified (e.g. release area [m²], runout length [m])
+    varLabel: str
+        prefix of the size class boundaries in cfgSize (e.g. "relArea", "travelLength")
+    atStart: bool
+        if True the marker is placed at the start of the thalweg, otherwise at its end
+    marker: str
+        matplotlib marker
+    markerSize: float
+        marker size (points²)
+
+    Returns
+    -----------
+    bool
+        True if markers with a valid size class are added
+    """
+    sizeClass = tools.getSizeClass(values, cfgSize, varLabel)
+    if not np.any(np.isfinite(sizeClass)):
+        log.warning(f"No valid values for the {varLabel} size classes: no size markers are plotted.")
+        return False
+    colorsSize = getSizeColors(cfgSize)
+    ind = 0 if atStart else -1
+    xPoints, yPoints, colors = [], [], []
+    for x, y, size in zip(xThalweg, yThalweg, sizeClass):
+        x = np.atleast_1d(x)
+        y = np.atleast_1d(y)
+        if len(x) == 0:
+            continue
+        xPoints.append(x[ind])
+        yPoints.append(y[ind])
+        colors.append(colorsSize[int(size) - 1] if np.isfinite(size) else "darkgrey")
+    ax.scatter(xPoints, yPoints, c=colors, marker=marker, s=markerSize, edgecolors="k", linewidths=0.3, zorder=11)
+    return True
+
+
+def addSizeColorbar(fig, ax, cfgSize, label):
+    """
+    add a discrete colorbar for the size classes 1 - 5
+
+    Parameters
+    -----------
+    fig: matplotlib figure
+        figure the colorbar is added to
+    ax: matplotlib axis
+        axis the colorbar belongs to
+    cfgSize: configparser SectionProxy
+        SIZECLASS section containing the colors
+    label: str
+        label of the colorbar
+    """
+    cmapSize = ListedColormap(getSizeColors(cfgSize))
+    normSize = BoundaryNorm(np.arange(0.5, 6.5), cmapSize.N)
+    sm = ScalarMappable(norm=normSize, cmap=cmapSize)
+    fig.colorbar(sm, ax=ax, ticks=np.arange(1, 6), label=label, shrink=0.5, aspect=25, pad=0.02)
 
 
 def makeThalwegPlot(ax, dataThalweg, pathDict, colorPra=""):
@@ -489,7 +697,7 @@ def plotBoxplot(pathDictList, cfg, title=""):
             f"{class_lab} 2",
             ha="center",
             va="center",
-            color="#008000",
+            color="#" + cfgSize["colorSize2"],
             fontsize=13,
         )
         ax2.text(
@@ -498,7 +706,7 @@ def plotBoxplot(pathDictList, cfg, title=""):
             f"{class_lab} 3",
             ha="center",
             va="center",
-            color="#ff9a00",
+            color="#" + cfgSize["colorSize3"],
             fontsize=13,
         )
         ax2.text(
@@ -641,7 +849,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 1",
             ha="center",
             va="center",
-            color="#008B8B",
+            color="#" + cfgSize["colorSize1"],
             fontsize=13,
         )
         ax2.text(
@@ -650,7 +858,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 2",
             ha="center",
             va="center",
-            color="#4682B4",
+            color="#" + cfgSize["colorSize2"],
             fontsize=13,
         )
         ax2.text(
@@ -659,7 +867,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 3",
             ha="center",
             va="center",
-            color="#6495ED",
+            color="#" + cfgSize["colorSize3"],
             fontsize=13,
         )
         ax2.text(
@@ -668,7 +876,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 4",
             ha="center",
             va="center",
-            color="#CD5C5C",
+            color="#" + cfgSize["colorSize4"],
             fontsize=13,
         )
         ax2.text(
@@ -677,7 +885,7 @@ def plotScatterInputEffective(pathDict, cfg, title=""):
             f"{class_lab} 5",
             ha="center",
             va="center",
-            color="#B22222",
+            color="#" + cfgSize["colorSize5"],
             fontsize=13,
         )
         ax2.set_yticks([ysize1Max, ysize2Max, ysize3Max, ysize4Max])
@@ -734,6 +942,51 @@ def addPolygonToPlot(fileToPolygon, ax, color="#6900D1", linewidth=1.0, label=""
     return ax
 
 
+def addRelIdPolygonsToPlot(ax, pathDict, cfgGeneral, relId=None, label="Affected area"):
+    """
+    add the process path polygons (relIdPolygon output: *_pathPolygons.geojson, one polygon per release area)
+    transparently to a plot and its legend; overlapping polygons appear darker
+
+    Parameters
+    -------------------
+    ax: plt.axis
+        axis in which the polygons are plotted
+    pathDict: dict
+        contains the simulation paths (pathToOutput)
+    cfgGeneral: configparser SectionProxy
+        GENERAL section with colorRelIdPolygon (hex without #), alphaRelIdPolygon (fill)
+        and alphaRelIdPolygonEdge (outline)
+    relId: int, optional
+        if given, only the polygon of this release area (column PRA_id) is plotted
+    label: str
+        label of the polygons in the legend
+
+    Returns
+    ----------
+    ax: plt.axis
+        axis with added polygons
+    """
+    pathPolygons = tools.getPathPolygons(pathDict["pathToOutput"])
+    if pathPolygons is None:
+        log.warning("No relIdPolygon output (*_pathPolygons.geojson) found: no path polygons are plotted.")
+        return ax
+    if relId is not None and "PRA_id" in pathPolygons.columns:
+        pathPolygons = pathPolygons[pathPolygons["PRA_id"].astype(int) == relId]
+        if pathPolygons.empty:
+            log.warning(f"No path polygon for release area {relId} found.")
+            return ax
+
+    rgb = to_rgb("#" + cfgGeneral.get("colorRelIdPolygon", "08306B"))
+    faceColor = (*rgb, cfgGeneral.getfloat("alphaRelIdPolygon", fallback=0.1))
+    edgeColor = (*rgb, cfgGeneral.getfloat("alphaRelIdPolygonEdge", fallback=0.4))
+    pathPolygons.plot(ax=ax, facecolor=faceColor, edgecolor=edgeColor, linewidth=0.5, zorder=4.5)
+
+    # legend entry as (empty) artist of the axis, so that it is kept when the legend is rebuilt later
+    ax.fill([], [], facecolor=faceColor, edgecolor=edgeColor, linewidth=0.5, label=label)
+    ax.legend()
+    return ax
+
+
 def addReleaseAreaToPlot(ax, pathDict, colorPra, linewidth=1):
     """
     if a release area in shp or geojson format is provided, add it to the plot
@@ -755,10 +1008,7 @@ def addReleaseAreaToPlot(ax, pathDict, colorPra, linewidth=1):
         axis with added release area
     """
 
-    relDir = pathDict["avalancheDir"] / "Inputs" / "RELJSON"
-    filePath = tools.getRasterFile(relDir, variable="", ext="shp")
-    if filePath == "":
-        filePath = tools.getRasterFile(relDir, variable="", ext="geojson")
+    filePath = tools.getReleaseAreaFile(pathDict["avalancheDir"] / "Inputs")
     if filePath != "":
         ax = addPolygonToPlot(filePath, ax, color=colorPra, linewidth=linewidth, label="Release area")
     else:
